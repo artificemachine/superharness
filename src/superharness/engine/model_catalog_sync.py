@@ -21,12 +21,14 @@ from superharness.engine.model_bindings import BindingsFile
 
 CATALOG_SCHEMA_VERSION = 1
 
-# Catalog tiers (the price sheet's levels) mapped to binding tiers.
-CATALOG_TO_BINDING_TIER = {
-    "fast": "bulk",
-    "mid": "default",
-    "flagship": "escalate-1",
-    "frontier": "escalate-2",
+# Binding tiers mapped to the catalog's tiers (the price sheet's levels).
+# ``final-review`` uses the frontier level, like ``escalate-2``.
+BINDING_TO_CATALOG_TIER = {
+    "bulk": "fast",
+    "default": "mid",
+    "escalate-1": "flagship",
+    "escalate-2": "frontier",
+    "final-review": "frontier",
 }
 
 # Catalog provider names (as written in the sheet) normalized to binding
@@ -39,6 +41,9 @@ PROVIDER_ALIASES = {
     "alibaba": "alibaba",
     "qwen": "alibaba",
     "dashscope": "alibaba",
+    "alibaba-token-plan": "alibaba",
+    "alibaba-coding-plan": "alibaba",
+    "moonshotai": "moonshot",
     "google": "google",
     "gemini": "google",
     "mistral": "mistral",
@@ -49,6 +54,9 @@ PROVIDER_ALIASES = {
     "kimi": "moonshot",
     "amazon": "amazon",
     "microsoft": "microsoft",
+    "z.ai": "zai",
+    "zai": "zai",
+    "zai-coding-plan": "zai",
 }
 
 _REQUIRED_MODEL_KEYS = ("provider", "model", "tier", "api_id", "status")
@@ -175,13 +183,14 @@ def propose_sync(bindings: BindingsFile, catalog: Catalog) -> list[dict[str, Any
     ``action`` is ``keep`` (already the catalog's model), ``update`` (the
     catalog names another active model for this provider and tier), ``retired``
     (the bound model is retired in the catalog and no active replacement
-    exists) or ``unknown`` (provider or tier absent from the catalog).
+    exists), ``other-tier`` (the bound model is an active catalog model filed
+    under another tier, so the operator's choice is kept; ``catalog_tier``
+    names it) or ``unknown`` (the model is not in the catalog).
     """
     rows: list[dict[str, Any]] = []
     harnesses = bindings.data.get("harnesses")
     if not isinstance(harnesses, dict):
         return rows
-    binding_to_catalog = {binding: cat for cat, binding in CATALOG_TO_BINDING_TIER.items()}
     for harness in sorted(harnesses):
         entry = harnesses[harness]
         if not isinstance(entry, dict) or not isinstance(entry.get("bindings"), dict):
@@ -204,8 +213,9 @@ def propose_sync(bindings: BindingsFile, catalog: Catalog) -> list[dict[str, Any
                     "proposed": None,
                     "action": "unknown",
                     "price": None,
+                    "catalog_tier": None,
                 }
-                catalog_tier = binding_to_catalog.get(str(tier))
+                catalog_tier = BINDING_TO_CATALOG_TIER.get(str(tier))
                 chosen = _choose(catalog, catalog_provider, catalog_tier) if catalog_tier else None
                 retired = any(
                     e.provider == catalog_provider and e.api_id == _bare_id(current) and e.status == "retired"
@@ -220,6 +230,16 @@ def propose_sync(bindings: BindingsFile, catalog: Catalog) -> list[dict[str, Any
                         row["proposed"] = _with_prefix_of(current, chosen.api_id or "")
                 elif retired:
                     row["action"] = "retired"
+                else:
+                    filed = next(
+                        (e for e in catalog.entries
+                         if e.provider == catalog_provider and e.api_id == _bare_id(current)
+                         and e.status == "active"),
+                        None,
+                    )
+                    if filed is not None:
+                        row["action"] = "other-tier"
+                        row["catalog_tier"] = filed.tier
                 rows.append(row)
     return rows
 
