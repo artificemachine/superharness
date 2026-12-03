@@ -1,0 +1,163 @@
+"""Tests for `shux models sync --from-catalog` (engine/model_catalog_sync.py)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from superharness.commands.models import main as models_main
+from superharness.engine.model_bindings import load_bindings
+from superharness.engine.model_catalog_sync import load_catalog, propose_sync
+
+_BINDINGS = """schema: 2
+providers:
+  anthropic:
+    verified: 2026-12-03
+  deepseek:
+    verified: 2026-12-03
+  qwen:
+    catalog_provider: Alibaba
+    verified: 2026-12-03
+harnesses:
+  opencode:
+    default_provider: deepseek
+    fallback_providers: [qwen]
+    bindings:
+      deepseek:
+        bulk:
+          id: deepseek/deepseek-chat
+        escalate-1:
+          id: deepseek/deepseek-v4-pro
+      qwen:
+        default:
+          id: qwen3.6-plus
+  claude-code:
+    default_provider: anthropic
+    bindings:
+      anthropic:
+        default:
+          id: claude-sonnet-4-6  # operator comment kept
+        final-review:
+          id: claude-opus-4-8
+"""
+
+
+def _model(provider: str, model: str, tier: str, api_id: str | None, price_in: float | None,
+           price_out: float | None, status: str = "active") -> dict:
+    return {
+        "provider": provider, "model": model, "tier": tier, "api_id": api_id,
+        "input_usd_per_mtok": price_in, "output_usd_per_mtok": price_out,
+        "open_weights": False, "status": status,
+    }
+
+
+_CATALOG = {
+    "schema_version": 1,
+    "currency": "USD",
+    "unit": "per_million_tokens",
+    "verified": "2026-12-03",
+    "models": [
+        _model("DeepSeek", "DeepSeek V4.1 Flash", "fast", "deepseek-flash", 0.3, 1.2),
+        _model("DeepSeek", "DeepSeek Chat", "fast", "deepseek-chat", 0.14, 0.28, status="retired"),
+        _model("DeepSeek", "DeepSeek V4 Pro", "flagship", "deepseek-v4-pro", 1.32, 3.96),
+        _model("Alibaba", "Qwen3.7-Plus", "mid", "qwen3.7-plus", 0.4, 1.6),
+        _model("Alibaba", "Qwen expensive mid", "mid", "qwen-pricey", 4.0, 16.0),
+        _model("Anthropic", "Claude Sonnet 5.5", "mid", "claude-sonnet-5-5", 2.0, 10.0),
+        _model("Anthropic", "No id yet", "mid", None, 0.01, 0.01),
+    ],
+}
+
+
+def _write(tmp_path: Path, name: str, text: str) -> Path:
+    path = tmp_path / name
+    path.write_text(text)
+    return path
+
+
+@pytest.fixture
+def setup(tmp_path: Path) -> tuple[Path, Path]:
+    bindings = _write(tmp_path, "model-bindings.yaml", _BINDINGS)
+    catalog = _write(tmp_path, "model-catalog.json", json.dumps(_CATALOG))
+    return bindings, catalog
+
+
+def _by_key(rows: list[dict]) -> dict[tuple[str, str, str], dict]:
+    return {(r["harness"], r["provider"], r["tier"]): r for r in rows}
+
+
+def test_proposals_follow_provider_and_tier(setup: tuple[Path, Path]) -> None:
+    """Each bound model is matched to the catalog's cheapest active model of its provider and tier."""
+    bindings_path, catalog_path = setup
+    rows = _by_key(propose_sync(load_bindings(bindings_path), load_catalog(catalog_path)))
+
+    bulk = rows[("opencode", "deepseek", "bulk")]
+    assert bulk["action"] == "update"
+    assert bulk["proposed"] == "deepseek/deepseek-flash"  # keeps the binding's prefix style
+    assert rows[("opencode", "deepseek", "escalate-1")]["action"] == "keep"
+    qwen = rows[("opencode", "qwen", "default")]
+    assert (qwen["action"], qwen["proposed"]) == ("update", "qwen3.7-plus")  # alias + cheapest
+    sonnet = rows[("claude-code", "anthropic", "default")]
+    assert sonnet["proposed"] == "claude-sonnet-5-5"  # the id-less row is never chosen
+    assert rows[("claude-code", "anthropic", "final-review")]["action"] == "unknown"
+
+
+def test_unlisted_provider_is_never_used(tmp_path: Path, setup: tuple[Path, Path]) -> None:
+    """A provider bound but not listed by the harness is not proposed from."""
+    _, catalog_path = setup
+    text = _BINDINGS.replace("    fallback_providers: [qwen]\n", "")
+    rows = propose_sync(load_bindings(_write(tmp_path, "b.yaml", text)), load_catalog(catalog_path))
+
+    assert not any(r["provider"] == "qwen" for r in rows)
+
+
+def test_retired_without_replacement_is_flagged(tmp_path: Path) -> None:
+    """A bound model retired in the catalog, with no active model in its tier, is reported."""
+    catalog = dict(_CATALOG, models=[_CATALOG["models"][1]])
+    rows = propose_sync(
+        load_bindings(_write(tmp_path, "b.yaml", _BINDINGS)),
+        load_catalog(_write(tmp_path, "c.json", json.dumps(catalog))),
+    )
+
+    assert _by_key(rows)[("opencode", "deepseek", "bulk")]["action"] == "retired"
+
+
+@pytest.mark.parametrize(
+    ("text", "status"),
+    [("{not json", "invalid"), (json.dumps({"schema_version": 2, "models": []}), "invalid"),
+     (json.dumps({"schema_version": 1, "models": [{"provider": "x"}]}), "invalid")],
+)
+def test_bad_catalog_is_reported_not_raised(tmp_path: Path, text: str, status: str) -> None:
+    assert load_catalog(_write(tmp_path, "c.json", text)).status == status
+    assert load_catalog(tmp_path / "absent.json").status == "missing"
+
+
+def test_cli_dry_run_writes_nothing(monkeypatch: pytest.MonkeyPatch, setup: tuple[Path, Path]) -> None:
+    bindings_path, catalog_path = setup
+    monkeypatch.setenv("SUPERHARNESS_CONFIG_DIR", str(bindings_path.parent))
+    before = bindings_path.read_text()
+
+    result = CliRunner().invoke(models_main, ["sync", "--from-catalog", str(catalog_path)])
+
+    assert result.exit_code == 0, result.output
+    assert "dry run" in result.output
+    assert "deepseek/deepseek-chat -> deepseek/deepseek-flash" in result.output
+    assert bindings_path.read_text() == before
+
+
+def test_cli_apply_updates_and_keeps_comments(
+    monkeypatch: pytest.MonkeyPatch, setup: tuple[Path, Path]
+) -> None:
+    pytest.importorskip("ruamel.yaml")
+    bindings_path, catalog_path = setup
+    monkeypatch.setenv("SUPERHARNESS_CONFIG_DIR", str(bindings_path.parent))
+
+    result = CliRunner().invoke(models_main, ["sync", "--from-catalog", str(catalog_path), "--apply"])
+
+    assert result.exit_code == 0, result.output
+    text = bindings_path.read_text()
+    assert "id: deepseek/deepseek-flash" in text
+    assert "id: claude-sonnet-5-5  # operator comment kept" in text
+    assert list(bindings_path.parent.glob("model-bindings.yaml.bak-*"))
