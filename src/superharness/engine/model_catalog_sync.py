@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -244,8 +245,61 @@ def propose_sync(bindings: BindingsFile, catalog: Catalog) -> list[dict[str, Any
     return rows
 
 
-def apply_sync(text: str, proposals: list[dict[str, Any]]) -> str:
-    """Return the bindings ``text`` with every ``update`` applied, comments kept."""
+# Row actions that mean the catalog accounts for the bound model.
+_CONFIRMING_ACTIONS = {"keep", "update", "other-tier"}
+
+
+def catalog_date(catalog: Catalog) -> date | None:
+    """The catalog's ``verified`` date, or None when it is absent or not ISO."""
+    try:
+        return date.fromisoformat(catalog.verified.strip()) if catalog.verified else None
+    except ValueError:
+        return None
+
+
+def confirmed_providers(rows: list[dict[str, Any]]) -> list[str]:
+    """Binding providers the catalog fully accounts for.
+
+    A provider is confirmed when every one of its bound models is kept,
+    updated, or found under another tier. One unknown or retired model
+    leaves the whole provider unconfirmed, so its ``verified`` date stays.
+    """
+    by_provider: dict[str, bool] = {}
+    for row in rows:
+        ok = row.get("action") in _CONFIRMING_ACTIONS
+        by_provider[row["provider"]] = by_provider.get(row["provider"], True) and ok
+    return sorted(name for name, ok in by_provider.items() if ok)
+
+
+def providers_to_verify(bindings: BindingsFile, providers: list[str], verified: date) -> list[str]:
+    """The ``providers`` whose ``verified`` date is missing or older than ``verified``.
+
+    The date only moves forward: a provider checked more recently by hand
+    keeps its own date.
+    """
+    from superharness.engine.model_bindings import _as_date
+
+    meta = bindings.data.get("providers")
+    meta = meta if isinstance(meta, dict) else {}
+    out = []
+    for name in providers:
+        entry = meta.get(name)
+        current = _as_date(entry.get("verified")) if isinstance(entry, dict) else None
+        if current is None or current < verified:
+            out.append(name)
+    return out
+
+
+def apply_sync(
+    text: str,
+    proposals: list[dict[str, Any]],
+    verify: list[str] | None = None,
+    verified: date | None = None,
+) -> str:
+    """Return the bindings ``text`` with every ``update`` applied, comments kept.
+
+    Each provider in ``verify`` gets ``providers.<name>.verified: <verified>``.
+    """
     import io
 
     from ruamel.yaml import YAML
@@ -258,6 +312,13 @@ def apply_sync(text: str, proposals: list[dict[str, Any]]) -> str:
             continue
         bindings = document["harnesses"][proposal["harness"]]["bindings"]
         bindings[proposal["provider"]][proposal["tier"]]["id"] = proposal["proposed"]
+    if verify and verified is not None:
+        if not isinstance(document.get("providers"), dict):
+            document["providers"] = {}
+        for name in verify:
+            if not isinstance(document["providers"].get(name), dict):
+                document["providers"][name] = {}
+            document["providers"][name]["verified"] = verified
     out = io.StringIO()
     round_trip.dump(document, out)
     return out.getvalue()
