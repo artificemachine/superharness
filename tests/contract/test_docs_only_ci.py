@@ -47,7 +47,8 @@ def test_gate(docs, changes, shell, unit, expected):
     env = dict(os.environ, DOCS_ONLY=docs, CHANGES_RESULT=changes,
                SHELL_TESTS=shell, UNIT_TESTS=unit,
                SMOKE_TESTS=unit, INTEGRATION_TESTS=unit,
-               E2E_TESTS=unit, OTHER_TESTS=unit)
+               E2E_TESTS=unit, OTHER_TESTS=unit,
+               WINDOWS_COVERAGE=unit)
     result = subprocess.run(["bash", "-c", jobs["qa-gate"]["steps"][0]["run"]],
                             env=env, capture_output=True, text=True)
     assert result.returncode == expected, result.stdout + result.stderr

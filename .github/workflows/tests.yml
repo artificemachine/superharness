@@ -133,7 +133,7 @@ jobs:
   unit-tests:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.reuse != 'true'
-    name: Unit Tests (${{ matrix.os }})
+    name: Unit Tests (${{ matrix.os }}${{ matrix.suffix }})
     runs-on: ${{ matrix.os }}
     # Three consecutive green main runs on 2026-08-24/26 established the
     # loadfile xdist path as stable. On Windows it completed in 13-14 minutes
@@ -145,7 +145,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Windows runs the suite far slower than the others, so its files are
+        # split over three runners (superharness.ci_unit_shard).
+        include:
+          - {os: ubuntu-latest, suffix: "", shard: ""}
+          - {os: macos-latest, suffix: "", shard: ""}
+          - {os: windows-latest, suffix: ", shard 1/3", shard: "1/3"}
+          - {os: windows-latest, suffix: ", shard 2/3", shard: "2/3"}
+          - {os: windows-latest, suffix: ", shard 3/3", shard: "3/3"}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -171,16 +178,59 @@ jobs:
         # and Timer.start() blocks at _started.wait() for the full timeout interval
         # before firing — causing a spurious KeyboardInterrupt in a later test.
         # The job-level timeout-minutes above still catches any genuinely hung test.
-        run: python3 -m pytest tests/unit -q -n auto --dist loadfile --deselect=tests/unit/test_manifest_schema_v2.py::test_perf_parse_under_10ms --deselect=tests/unit/db/test_migration.py::test_large_project_performance --full-trace --cov=superharness --cov-fail-under=56
+        run: python3 -m pytest tests/unit --unit-shard=${{ matrix.shard }} -q -n auto --dist loadfile --deselect=tests/unit/test_manifest_schema_v2.py::test_perf_parse_under_10ms --deselect=tests/unit/db/test_migration.py::test_large_project_performance --full-trace --cov=superharness --cov-config=.github/coverage-shard.ini --cov-report=
         env:
           PYTHONPATH: src
           PYTHONUTF8: "1"
+          COVERAGE_FILE: coverage-shard.data
+
+      - name: Upload shard coverage data (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4.3.3
+        with:
+          name: windows-coverage-${{ strategy.job-index }}
+          path: coverage-shard.data
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Run timing-sensitive unit tests serially
+        if: matrix.shard == '' || matrix.shard == '1/3'
         run: python3 -m pytest tests/unit/test_manifest_schema_v2.py::test_perf_parse_under_10ms tests/unit/db/test_migration.py::test_large_project_performance -q
         env:
           PYTHONPATH: src
           PYTHONUTF8: "1"
+
+  windows-coverage:
+    needs: [changes, unit-tests]
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.reuse != 'true'
+    name: Unit Coverage (windows-latest)
+    # Windows, like the shards, so the recorded source paths match.
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.11"
+
+      - name: Install coverage
+        run: pip install coverage
+
+      - name: Download shard coverage data
+        uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
+        with:
+          pattern: windows-coverage-*
+          path: coverage-shards
+
+      - name: Enforce the coverage floor over all shards
+        shell: bash
+        run: |
+          shards=(coverage-shards/*/coverage-shard.data)
+          [ "${#shards[@]}" -eq 3 ] || { echo "expected 3 coverage files, got: ${shards[*]}" >&2; exit 1; }
+          coverage combine "${shards[@]}"
+          coverage report
 
   integration-tests:
     needs: changes
@@ -271,6 +321,7 @@ jobs:
       - shell-tests
       - smoke-tests
       - unit-tests
+      - windows-coverage
       - integration-tests
       - e2e-tests
       - other-tests
@@ -284,6 +335,7 @@ jobs:
           SHELL_TESTS: ${{ needs.shell-tests.result }}
           SMOKE_TESTS: ${{ needs.smoke-tests.result }}
           UNIT_TESTS: ${{ needs.unit-tests.result }}
+          WINDOWS_COVERAGE: ${{ needs.windows-coverage.result }}
           INTEGRATION_TESTS: ${{ needs.integration-tests.result }}
           E2E_TESTS: ${{ needs.e2e-tests.result }}
           OTHER_TESTS: ${{ needs.other-tests.result }}
@@ -293,6 +345,7 @@ jobs:
             [ "$SHELL_TESTS" = "success" ] || exit 1
             [ "$SMOKE_TESTS" = "skipped" ] || exit 1
             [ "$UNIT_TESTS" = "skipped" ] || exit 1
+            [ "$WINDOWS_COVERAGE" = "skipped" ] || exit 1
             [ "$INTEGRATION_TESTS" = "skipped" ] || exit 1
             [ "$E2E_TESTS" = "skipped" ] || exit 1
             [ "$OTHER_TESTS" = "skipped" ] || exit 1
@@ -308,12 +361,14 @@ jobs:
           echo "shell-tests => $SHELL_TESTS"
           echo "smoke-tests => $SMOKE_TESTS"
           echo "unit-tests => $UNIT_TESTS"
+          echo "windows-coverage => $WINDOWS_COVERAGE"
           echo "integration-tests => $INTEGRATION_TESTS"
           echo "e2e-tests => $E2E_TESTS"
           echo "other-tests => $OTHER_TESTS"
           [ "$SHELL_TESTS" = "success" ] || failures=1
           [ "$SMOKE_TESTS" = "success" ] || failures=1
           [ "$UNIT_TESTS" = "success" ] || failures=1
+          [ "$WINDOWS_COVERAGE" = "success" ] || failures=1
           [ "$INTEGRATION_TESTS" = "success" ] || failures=1
           [ "$E2E_TESTS" = "success" ] || failures=1
           [ "$OTHER_TESTS" = "success" ] || failures=1

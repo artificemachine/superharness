@@ -5,13 +5,21 @@ import os
 import subprocess
 import sys
 
+WINDOWS_UNIT_SHARDS = 3
+
 REQUIRED_JOBS = frozenset(
     {
         f"{layer} ({os_name}-latest)"
-        for layer in ("Smoke Tests", "Unit Tests", "Integration Tests", "E2E Tests")
+        for layer in ("Smoke Tests", "Integration Tests", "E2E Tests")
         for os_name in ("ubuntu", "macos", "windows")
     }
+    | {f"Unit Tests ({os_name}-latest)" for os_name in ("ubuntu", "macos")}
     | {
+        f"Unit Tests (windows-latest, shard {index}/{WINDOWS_UNIT_SHARDS})"
+        for index in range(1, WINDOWS_UNIT_SHARDS + 1)
+    }
+    | {
+        "Unit Coverage (windows-latest)",
         "Shell Test Suite",
         "Other Tests (chaos/contract/engine/perf/smoke-dir/state-machine/root)",
         "QA Gate",
