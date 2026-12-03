@@ -234,7 +234,7 @@ class TestSDKCostCalculation:
         from superharness.engine.sdk_runner import _calculate_cost
 
         cost = _calculate_cost("claude-haiku-4-5-20251001", 1_000_000, 1_000_000)
-        assert cost == 0.25 + 1.25
+        assert cost == 1.00 + 5.00
 
     def test_opus_pricing(self):
         from superharness.engine.sdk_runner import _calculate_cost
