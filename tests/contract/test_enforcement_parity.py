@@ -217,7 +217,12 @@ def test_ci_coverage_floor_matches_pyproject():
     *equality*, not the number, so the two can never silently drift apart
     (a local `pytest --cov` run and CI must enforce the same floor)."""
     run_text = _ci_unit_run_text()
-    matches = [int(m) for m in re.findall(r"--cov-fail-under=(\d+)", run_text)]
+    # A Windows shard sees only part of the suite, so it measures without a
+    # floor; test_ci_windows_shards_feed_one_enforced_coverage_floor covers it.
+    whole_suite = "\n".join(
+        line for line in run_text.splitlines() if "--unit-shard=" not in line
+    )
+    matches = [int(m) for m in re.findall(r"--cov-fail-under=(\d+)", whole_suite)]
     assert matches, (
         f".github/workflows/tests.yml unit-tests job has no "
         f"--cov-fail-under= flag: {run_text!r}"
@@ -228,6 +233,25 @@ def test_ci_coverage_floor_matches_pyproject():
         f"--cov-fail-under value(s) {matches} in the unit-tests job do not "
         f"all equal pyproject.toml's fail_under={pyproject_floor}."
     )
+
+
+def test_ci_windows_shards_feed_one_enforced_coverage_floor():
+    """Every Windows shard uploads its coverage data, and one job combines all
+    of them under the floor in pyproject.toml."""
+    jobs = _ci_workflow()["jobs"]
+    entries = jobs["unit-tests"]["strategy"]["matrix"]["include"]
+    shards = [e["shard"] for e in entries if e["os"] == "windows-latest"]
+    count = len(shards)
+    assert count > 1
+    assert shards == [f"{i}/{count}" for i in range(1, count + 1)]
+
+    combine = "\n".join(
+        step.get("run", "") for step in jobs["windows-coverage"]["steps"]
+    )
+    assert f"-eq {count}" in combine, "a missing shard must fail the job"
+    assert "coverage combine" in combine
+    assert "coverage report" in combine
+    assert "--fail-under" not in combine, "the floor comes from pyproject.toml"
 
 
 def test_hook_copies_are_byte_identical():

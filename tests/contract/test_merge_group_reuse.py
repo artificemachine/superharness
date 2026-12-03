@@ -109,21 +109,24 @@ def test_workflow_falls_back_to_tests_without_verified_reuse():
         "integration-tests",
         "e2e-tests",
         "other-tests",
+        "windows-coverage",
     ):
         assert "needs.changes.outputs.reuse != 'true'" in jobs[job]["if"]
     assert "REUSE" in jobs["qa-gate"]["steps"][0]["env"]
 
 
 @pytest.mark.parametrize(
-    "reuse,shell,unit,expected",
+    "reuse,shell,unit,coverage,expected",
     [
-        ("true", "success", "skipped", 0),
-        ("true", "failure", "skipped", 1),
-        ("false", "success", "skipped", 1),
-        ("false", "success", "success", 0),
+        ("true", "success", "skipped", "success", 0),
+        ("true", "failure", "skipped", "success", 1),
+        ("false", "success", "skipped", "success", 1),
+        ("false", "success", "success", "success", 0),
+        ("false", "success", "success", "failure", 1),
+        ("false", "success", "success", "skipped", 1),
     ],
 )
-def test_qa_gate_enforces_reuse_and_fallback(reuse, shell, unit, expected):
+def test_qa_gate_enforces_reuse_and_fallback(reuse, shell, unit, coverage, expected):
     workflow = yaml.safe_load(
         (
             Path(__file__).resolve().parents[2] / ".github/workflows/tests.yml"
@@ -140,6 +143,7 @@ def test_qa_gate_enforces_reuse_and_fallback(reuse, shell, unit, expected):
         "INTEGRATION_TESTS": "skipped" if reuse == "true" else "success",
         "E2E_TESTS": "skipped" if reuse == "true" else "success",
         "OTHER_TESTS": "skipped" if reuse == "true" else "success",
+        "WINDOWS_COVERAGE": "skipped" if reuse == "true" else coverage,
     }
     assert (
         subprocess.run(
@@ -147,3 +151,21 @@ def test_qa_gate_enforces_reuse_and_fallback(reuse, shell, unit, expected):
         ).returncode
         == expected
     )
+
+
+def test_required_jobs_match_the_unit_matrix_and_windows_coverage():
+    workflow = yaml.safe_load(
+        (
+            Path(__file__).resolve().parents[2] / ".github/workflows/tests.yml"
+        ).read_text()
+    )
+    unit = workflow["jobs"]["unit-tests"]
+    names = {
+        unit["name"]
+        .replace("${{ matrix.os }}", entry["os"])
+        .replace("${{ matrix.suffix }}", entry["suffix"])
+        for entry in unit["strategy"]["matrix"]["include"]
+    }
+    names.add(workflow["jobs"]["windows-coverage"]["name"])
+
+    assert names == {name for name in REQUIRED_JOBS if name.startswith("Unit ")}

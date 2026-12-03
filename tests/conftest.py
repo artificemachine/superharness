@@ -450,3 +450,38 @@ def _real_repo_untouched():
         f"neither cwd= nor -C, which lands in the process working directory. "
         f"See docs/bugs/BUG-2026-07-31-test-suite-git-dir-escape.md"
     )
+
+
+_SKIPPED_UNIT_FILES = pytest.StashKey[set[Path]]()
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--unit-shard",
+        default=None,
+        metavar="INDEX/COUNT",
+        help="collect only one shard of the tests/unit files",
+    )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    value = config.getoption("--unit-shard")
+    if value is None:
+        return
+    from superharness.ci_unit_shard import parse_shard, partition, unit_test_files
+
+    try:
+        index, count = parse_shard(value)
+    except ValueError as exc:
+        raise pytest.UsageError(str(exc)) from exc
+    shards = partition(unit_test_files(REPO_ROOT / "tests" / "unit"), count)
+    selected = set(shards[index - 1])
+    config.stash[_SKIPPED_UNIT_FILES] = {
+        path.resolve() for shard in shards for path in shard if path not in selected
+    }
+
+
+def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
+    if collection_path.resolve() in config.stash.get(_SKIPPED_UNIT_FILES, set()):
+        return True
+    return None
