@@ -36,7 +36,7 @@ MODEL_MAP: dict[str, dict[str, str]] = {
         "max": "gemini-2.5-pro",
     },
     "opencode": {
-        "mini": "deepseek/deepseek-chat",
+        "mini": "deepseek/deepseek-v4-flash",
         "standard": "deepseek/deepseek-v4-pro",
         "max": "deepseek/deepseek-v4-pro",
     },
@@ -179,9 +179,7 @@ def _load_model_map(project_dir: str | None = None) -> dict[str, dict[str, str]]
     # internal AI operations (task classification, routing decisions, etc.).
     # Agents keep their own model tiers unchanged — the fleet is the harness's
     # brain, not the agents' provider.
-    fleet = _load_fleet_config()
-    if fleet:
-        _FLEET_CACHE = fleet
+    _load_fleet_config()
 
     if project_dir is None:
         _cached_map = mmap
@@ -393,7 +391,7 @@ def _call_deepseek_fallback(
     if not api_key:
         return None
     endpoint = str(config.get("endpoint", "https://api.deepseek.com/v1"))
-    model = str(config.get("model", "deepseek-chat"))
+    model = str(config.get("model", "deepseek-flash"))
     return _call_fleet_endpoint(
         endpoint, model, prompt, expect_tokens, api_key=api_key
     )

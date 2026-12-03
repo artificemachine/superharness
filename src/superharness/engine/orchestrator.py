@@ -307,7 +307,7 @@ Available executors:
   opencode:
     max:      deepseek-v4-pro                  — budget-friendly deep reasoning
     standard: deepseek-v4-flash                — fast, budget option
-    mini:     deepseek-chat                    — cheapest
+    mini:     deepseek-v4-flash                — cheapest (deepseek-chat was retired)
     effort:   unsupported (opencode CLI has no effort flag)
 
   pi:
