@@ -81,6 +81,11 @@ superharness ──(subscription login)──> Claude Code ──> Anthropic (pl
 - Also writes Écluse's `datasheet.json` / `model-parameters.json` (Bifrost datasheet format) into Écluse's config directory; never writes Écluse's main config.
 - DoD: dry-run by default, `--apply` writes; tests for cheapest-per-tier, retired models skipped, unknown harness untouched.
 
+### 3b — No tool reads models.dev (owner decision 2026-12-03)
+- crossprose's daily models.dev job is uninstalled (crossprose `PLAN-retire-model-management.md`).
+- Still to do here: `shux models update --catalog` reads models.dev on demand (`engine/model_catalog.py`). Switch its source to `ai-model-catalog` (same file `shux models sync` reads), or retire `update --catalog` in favour of `sync`.
+- DoD: `rg -n "models.dev" src/` finds nothing outside comments/CHANGELOG.
+
 ### 4 — Écluse as the gateway (API-billed harnesses only)
 - Run Bifrost locally (Docker, bound to localhost; set `setup_token` and `encryption_key`).
 - Apply `docs/PLAN-ecluse-hardening.md` first (all checks V1–V10 green); background in `docs/reports/REPORT-2026-12-03-model-routing-bifrost.md` section 8 (cut every call to getbifrost.ai / Maxim, disable remote plugins, content logging, MCP extras, webhooks).

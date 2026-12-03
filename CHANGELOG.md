@@ -1094,3 +1094,4 @@ chore: submitted gemini-cli round 1 position for gap analysis discussion
 - 2026-11-26 (1.86.7): chore(release): prepare patch release without the stale pkill lines for token-diet-mcp and tilth in the session hooks.
 
 - 2026-12-03: docs(models): cost-aware model routing plan, Écluse (Bifrost fork) hardening and security-verification plans, model catalog snapshot (docs/reference/model-catalog.json + schema, REFERENCE-model-catalog.md), session handoff.
+- 2026-12-03: docs(plan): PLAN-supply-chain-scorecard.md — OpenSSF Scorecard workflow, harden-runner egress audit then block on every CI job, review of Bifrost's security-audit skill as reference only.
