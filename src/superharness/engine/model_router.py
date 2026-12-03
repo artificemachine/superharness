@@ -1054,7 +1054,8 @@ def _resolve_bound_model(
     counts only when it names that model, so an edited binding takes effect
     immediately. When discovery cannot answer, the binding stands. When
     discovery answers without the bound model, the next available model of
-    the same provider's ladder is used and the failure is journaled; when
+    the binding ladder is used and the failure is journaled (the ladder stays
+    in the default provider unless the harness lists ``fallback_providers``); when
     nothing in the ladder is available, the binding stands and the failure is
     journaled. A model the bindings never named is never selected.
     """
@@ -1085,7 +1086,7 @@ def _resolve_bound_model(
             project_dir,
             target,
             f"bound model {bound!r} for tier {tier!r} was not confirmed by discovery "
-            f"and no other model of its provider ladder was; dispatching the binding",
+            f"and no other model of its binding ladder was; dispatching the binding",
         )
         return bound
     if chosen != bound:
@@ -1093,7 +1094,7 @@ def _resolve_bound_model(
             project_dir,
             target,
             f"bound model {bound!r} for tier {tier!r} is unavailable; "
-            f"falling back to {chosen!r} from the same provider ladder",
+            f"falling back to {chosen!r} from its binding ladder",
         )
         return chosen
 

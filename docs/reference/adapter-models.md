@@ -11,8 +11,10 @@ Resolution order (`resolve_model_for_tier`, SPEC-006):
    the harness's `default_provider`. No other tool's configuration is read. Discovery is asked whether it is
    available; a discovered model the bindings never named is never used.
 2. If discovery reports the bound model unavailable, the next available model
-   of the same provider's ladder (higher tiers first, then lower), recorded as
-   a `model-binding-unavailable` failure. If none is confirmed, the binding
+   of the binding ladder (higher tiers first, then lower), recorded as
+   a `model-binding-unavailable` failure. The ladder stays in the default
+   provider unless the harness lists `fallback_providers:` (opt-in); then it
+   continues into each listed provider in order, the same tier first. If none is confirmed, the binding
    stands and the failure is still recorded.
 3. Only when the tier has no binding: discovery cache, live discovery, then
    the adapter manifest's auth-compatible chain below.

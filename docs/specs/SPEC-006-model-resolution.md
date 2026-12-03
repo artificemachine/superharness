@@ -12,7 +12,8 @@ model-map API.
 Work names a tier, and superharness's own bindings manifest,
 `model-bindings.yaml` in its config directory (`SUPERHARNESS_CONFIG_DIR`, else
 `$XDG_CONFIG_HOME/superharness`), is the single place a tier becomes a model
-id, inside one provider's ladder. superharness reads no other tool's
+id, inside the binding ladder (the default provider, then any opt-in
+`fallback_providers`). superharness reads no other tool's
 configuration. Discovery confirms that the bound model is available; it never
 chooses a model the bindings did not name.
 
@@ -22,7 +23,7 @@ chooses a model the bindings did not name.
 - [REQ-602] When runtime bindings are missing and discovery finds no model, resolution falls back to the adapter manifest's auth-compatible chain.
 - [REQ-603] Direct resolution prefers the runtime binding over the retired static model map.
 - [REQ-604] When a tier is bound, tier resolution returns the bound model even if discovery reports other models, and asks discovery about the bound model first, then the rest of the same provider's ladder.
-- [REQ-605] When discovery reports the bound model unavailable, resolution falls back to the next available model of the same provider's ladder (higher tiers first), never to another provider or an unnamed model, and records a `model-binding-unavailable` failure. When no ladder model is confirmed, the binding stands and the failure is still recorded.
+- [REQ-605] When discovery reports the bound model unavailable, resolution falls back to the next available model of the binding ladder (higher tiers first), never to an unnamed model, and records a `model-binding-unavailable` failure. The ladder stays in the harness's default provider unless the harness opts in with `fallback_providers`; then it continues into each listed provider in order, the same tier first. When no ladder model is confirmed, the binding stands and the failure is still recorded.
 - [REQ-608] `shux models check` reports the bindings file and exits 0 when fresh, 1 when a bound provider is stale (older than `review_after_days`, default 5) or the file is invalid, and 2 when it is missing.
 - [REQ-609] `shux models check --probe` reports each binding as available, unavailable or unknown, probing once per harness; one harness's failing probe never hides the others.
 - [REQ-610] `shux models init` and `shux models update --apply` never overwrite without a byte-identical backup, refuse invalid input without writing, and leave the original intact when a write fails.

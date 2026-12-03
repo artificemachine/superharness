@@ -76,12 +76,46 @@ def _model_id(provider_bindings: dict[str, Any], binding_tier: str) -> str | Non
     return model_id.strip() if isinstance(model_id, str) and model_id.strip() else None
 
 
-def provider_ladder(bindings: BindingsFile, harness: str, binding_tier: str) -> list[str]:
-    """Return the model bound to ``binding_tier``, then the rest of its provider's ladder.
+def _fallback_providers(entry: dict[str, Any], default_provider: str) -> list[str]:
+    """The harness's opt-in ``fallback_providers``, in order, without the default."""
+    raw = entry.get("fallback_providers")
+    if not isinstance(raw, list):
+        return []
+    providers: list[str] = []
+    for name in raw:
+        if isinstance(name, str) and name.strip() and name.strip() != default_provider:
+            if name.strip() not in providers:
+                providers.append(name.strip())
+    return providers
 
-    A tier resolves inside the harness's default provider only, never across
-    providers. Fallbacks come from higher tiers first, then lower ones. An
-    empty list means the tier has no binding for this harness.
+
+def _single_provider_ladder(
+    provider_bindings: dict[str, Any], order: list[Any], binding_tier: str
+) -> list[str]:
+    """The model bound to ``binding_tier`` in one provider, then that provider's other tiers."""
+    bound = _model_id(provider_bindings, binding_tier)
+    if bound is None:
+        return []
+    position = order.index(binding_tier)
+    fallback_tiers = order[position + 1 :] + list(reversed(order[:position]))
+    ladder = [bound]
+    for fallback_tier in fallback_tiers:
+        model_id = _model_id(provider_bindings, str(fallback_tier))
+        if model_id and model_id not in ladder:
+            ladder.append(model_id)
+    return ladder
+
+
+def provider_ladder(bindings: BindingsFile, harness: str, binding_tier: str) -> list[str]:
+    """Return the model bound to ``binding_tier``, then the rest of its binding ladder.
+
+    The ladder starts in the harness's ``default_provider``: the bound model,
+    then that provider's higher tiers, then its lower ones. When the harness
+    lists ``fallback_providers`` (opt-in), the ladder continues into each of
+    them in order, the same way, so a tier can resolve to another provider
+    when the default provider's models are unavailable. Without that key a
+    tier never leaves the default provider. An empty list means the tier has
+    no binding in the default provider for this harness.
     """
     entry = _harness(bindings, harness)
     if entry is None:
@@ -94,21 +128,20 @@ def provider_ladder(bindings: BindingsFile, harness: str, binding_tier: str) -> 
     if not isinstance(provider_bindings, dict):
         return []
 
-    bound = _model_id(provider_bindings, binding_tier)
-    if bound is None:
-        return []
-
     order = bindings.data.get("tiers")
     if not isinstance(order, list) or binding_tier not in order:
         order = list(DEFAULT_LADDER_ORDER)
-    position = order.index(binding_tier)
-    fallback_tiers = order[position + 1 :] + list(reversed(order[:position]))
 
-    ladder = [bound]
-    for fallback_tier in fallback_tiers:
-        model_id = _model_id(provider_bindings, str(fallback_tier))
-        if model_id and model_id not in ladder:
-            ladder.append(model_id)
+    ladder = _single_provider_ladder(provider_bindings, order, binding_tier)
+    if not ladder:
+        return []
+    for fallback in _fallback_providers(entry, provider):
+        fallback_bindings = all_bindings.get(fallback)
+        if not isinstance(fallback_bindings, dict):
+            continue
+        for model_id in _single_provider_ladder(fallback_bindings, order, binding_tier):
+            if model_id not in ladder:
+                ladder.append(model_id)
     return ladder
 
 
@@ -128,18 +161,22 @@ def _as_date(value: Any) -> date | None:
 def stale_providers(bindings: BindingsFile, today: date) -> list[str]:
     """Return the bound providers whose ``verified`` date is missing or too old.
 
-    A provider is bound when some harness names it as ``default_provider``.
+    A provider is bound when some harness names it as ``default_provider``
+    or lists it in ``fallback_providers``.
     It is stale when ``providers.<name>.verified`` is absent, unreadable, or
     older than ``review_after_days`` (default 5) before ``today``.
     """
     harnesses = bindings.data.get("harnesses")
     if not isinstance(harnesses, dict):
         return []
-    bound = {
-        entry.get("default_provider")
-        for entry in harnesses.values()
-        if isinstance(entry, dict) and isinstance(entry.get("default_provider"), str)
-    }
+    bound: set[str] = set()
+    for entry in harnesses.values():
+        if not isinstance(entry, dict):
+            continue
+        default_provider = entry.get("default_provider")
+        if isinstance(default_provider, str) and default_provider:
+            bound.add(default_provider)
+            bound.update(_fallback_providers(entry, default_provider))
 
     review_after = bindings.data.get("review_after_days", DEFAULT_REVIEW_AFTER_DAYS)
     if not isinstance(review_after, int) or isinstance(review_after, bool) or review_after < 0:
