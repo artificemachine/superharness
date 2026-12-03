@@ -90,7 +90,9 @@ def classify_bindings(
         elif not answer:
             out["availability"] = "unknown"
         else:
-            out["availability"] = "available" if row["model"] in answer else "unavailable"
+            # Native discovery (opencode, pi) lists ``provider/model`` ids.
+            listed = {row["model"], f"{row.get('provider', '')}/{row['model']}"} & set(answer)
+            out["availability"] = "available" if listed else "unavailable"
         classified.append(out)
     return classified
 
@@ -118,14 +120,27 @@ def _discover_bound_models(rows: list[dict[str, str]]) -> dict[str, list[str] | 
 
 
 def _discover(by_harness: dict[str, list[str]]) -> dict[str, list[str] | Exception]:
-    """Run discovery once per harness for the given candidate models."""
+    """Run discovery once per harness for the given candidate models.
+
+    Probe-based harnesses (claude-code, codex-cli, gemini-cli) stop at the
+    first working model of a chain, so each candidate is probed on its own;
+    otherwise every model after the first working one would read as
+    unavailable without having been tried.
+    """
     from superharness.engine import model_router
+    from superharness.engine.probe_discovery import PROBE_COMMANDS
 
     results: dict[str, list[str] | Exception] = {}
     for harness, models in by_harness.items():
         try:
             auth_mode = model_router.detect_auth_mode_for_agent(harness)
-            found = model_router._discover_for_agent(harness, auth_mode, models)
+            if harness in PROBE_COMMANDS:
+                found = [
+                    d for model in models
+                    for d in model_router._discover_for_agent(harness, auth_mode, [model])
+                ]
+            else:
+                found = model_router._discover_for_agent(harness, auth_mode, models)
             results[harness] = [d.id for d in found]
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             # One harness's failing probe must not hide the others' results.
