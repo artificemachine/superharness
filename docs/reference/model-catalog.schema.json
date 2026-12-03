@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "currency",
+    "unit",
+    "verified",
+    "models"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "currency": {
+      "const": "USD"
+    },
+    "unit": {
+      "const": "per_million_tokens"
+    },
+    "source": {
+      "type": "string"
+    },
+    "verified": {
+      "type": "string",
+      "format": "date"
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "provider",
+          "model",
+          "tier",
+          "api_id",
+          "input_usd_per_mtok",
+          "output_usd_per_mtok",
+          "open_weights",
+          "status"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "tier": {
+            "enum": [
+              "frontier",
+              "flagship",
+              "mid",
+              "fast",
+              "local"
+            ]
+          },
+          "api_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "input_usd_per_mtok": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "output_usd_per_mtok": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "open_weights": {
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "deprecated",
+              "retired"
+            ]
+          },
+          "retires_on": {
+            "type": "string",
+            "format": "date"
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  }
+}
