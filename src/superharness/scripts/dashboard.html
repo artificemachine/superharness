@@ -516,6 +516,18 @@
       <div id="errBody" style="display:none;margin-top:8px;max-height:200px;overflow-y:auto"><pre id="err">-</pre></div>
     </div>
     <div class="card" style="margin-top:10px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;user-select:none" onclick="togglePanel('modelBindingsBody',this)">
+        <h2 style="margin:0">model bindings <span id="modelBindingsSummary" style="font-weight:normal;font-size:0.85em;color:var(--muted)"></span></h2><span style="color:var(--muted);font-size:11px">▾</span>
+      </div>
+      <div id="modelBindingsBody" style="display:block;margin-top:8px;overflow-x:auto">
+        <table style="width:100%;border-collapse:collapse;font-size:0.85em;">
+          <thead><tr id="modelBindingsHead" style="text-align:left;"><th style="padding:2px 6px;">harness</th></tr></thead>
+          <tbody id="modelBindingsRows"><tr><td style="padding:2px 6px">-</td></tr></tbody>
+        </table>
+        <div id="modelBindingsStatus" style="font-size:11px;color:var(--muted);margin-top:6px"></div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:10px;">
       <div style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;user-select:none" onclick="togglePanel('costBody',this)">
         <h2 style="margin:0">dispatch cost leaderboard <span id="costSummary" style="font-weight:normal;font-size:0.85em;color:var(--muted)"></span></h2><span style="color:var(--muted);font-size:11px">▾</span>
       </div>
@@ -2838,8 +2850,97 @@ async function refreshCosts() {
   }
 }
 
+
+// -- model bindings panel: one model per harness and tier, editable --------
+// escapeHtml was called by the behavioral-profile panel but never defined;
+// declared here (hoisted) for both panels.
+function escapeHtml(s) {
+  return String(s === null || s === undefined ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+let _modelBindingsBusy = false;
+
+function _modelOptionLabel(o) {
+  const parts = [];
+  if (o.catalog_tier) parts.push(o.catalog_tier);
+  if (o.price !== null && o.price !== undefined) parts.push('$' + Number(o.price).toFixed(2) + '/M');
+  const name = o.label && o.label !== o.id ? o.label + ' · ' + o.id : o.id;
+  return parts.length ? name + ' (' + parts.join(', ') + ')' : name;
+}
+
+function renderModelBindings(d) {
+  const tiers = d.tiers || [];
+  document.getElementById('modelBindingsHead').innerHTML =
+    '<th style="padding:2px 6px;">harness</th>' +
+    tiers.map(t => '<th style="padding:2px 6px;">' + escapeHtml(t) + '</th>').join('');
+  const cat = d.catalog;
+  document.getElementById('modelBindingsSummary').textContent =
+    d.status !== 'ok' ? '(' + d.status + ')' :
+    cat && cat.status === 'ok' ? '(catalog ' + (cat.verified || '?') + ')' : '(no catalog: bound models only)';
+  const tbody = document.getElementById('modelBindingsRows');
+  if (d.status !== 'ok' || !(d.harnesses || []).length) {
+    tbody.innerHTML = '<tr><td colspan="' + (tiers.length + 1) + '" style="color:var(--muted);padding:4px 6px">' +
+      escapeHtml(d.reason || 'no bindings') + '</td></tr>';
+    return;
+  }
+  tbody.innerHTML = d.harnesses.map(h => {
+    const fb = (h.fallback_providers || []).length ? ' → ' + h.fallback_providers.map(escapeHtml).join(', ') : '';
+    const cells = tiers.map(tier => {
+      const current = h.tiers[tier];
+      const opts = (h.options || []).slice();
+      if (current && !opts.some(o => o.id === current)) opts.unshift({id: current, label: current});
+      const options = (current ? '' : '<option value="" selected>(unbound)</option>') +
+        opts.map(o => '<option value="' + escapeHtml(o.id) + '"' + (o.id === current ? ' selected' : '') + '>' +
+          escapeHtml(_modelOptionLabel(o)) + '</option>').join('');
+      return '<td style="padding:2px 6px"><select data-harness="' + escapeHtml(h.harness) + '" data-tier="' +
+        escapeHtml(tier) + '" data-current="' + escapeHtml(current || '') +
+        '" onchange="saveModelBinding(this)" style="max-width:220px;font-size:11px">' + options + '</select></td>';
+    }).join('');
+    return '<tr><td style="padding:2px 6px;white-space:nowrap"><b>' + escapeHtml(h.harness) + '</b><br>' +
+      '<span style="color:var(--muted);font-size:10px">' + escapeHtml(h.provider) + fb + '</span></td>' + cells + '</tr>';
+  }).join('');
+}
+
+async function refreshModelBindings() {
+  if (_modelBindingsBusy) return;
+  const active = document.activeElement;
+  if (active && active.tagName === 'SELECT' && active.dataset && active.dataset.tier) return;
+  try {
+    renderModelBindings(await api('/api/model-bindings'));
+  } catch (e) {
+    document.getElementById('modelBindingsSummary').textContent = '(error)';
+  }
+}
+
+async function saveModelBinding(sel) {
+  const harness = sel.dataset.harness, tier = sel.dataset.tier, model = sel.value;
+  const status = document.getElementById('modelBindingsStatus');
+  if (!model) { sel.value = sel.dataset.current; return; }
+  _modelBindingsBusy = true;
+  status.textContent = 'saving ' + harness + ' ' + tier + ' → ' + model + '…';
+  try {
+    const d = await api('/api/model-bindings', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({harness, tier, model}),
+    });
+    renderModelBindings(d);
+    const s = d.saved || {};
+    status.textContent = 'saved ' + harness + ' ' + tier + ' → ' + model + (s.backup ? ' (backup: ' + s.backup + ')' : '');
+  } catch (e) {
+    sel.value = sel.dataset.current;
+    status.textContent = 'not saved: ' + e.message;
+  } finally {
+    _modelBindingsBusy = false;
+  }
+}
+
 refresh();
 refreshCosts();
+refreshModelBindings();
+setInterval(refreshModelBindings, 30000);
 refreshRecentFailures();
 refreshOperatorMemory();
 setInterval(refresh, 3000);

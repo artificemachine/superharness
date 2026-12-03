@@ -3408,6 +3408,56 @@ class Handler(BaseHTTPRequestHandler):
 
         return ({"error": f"unsupported action: {action}"}, 400)
 
+    # -- model bindings panel ------------------------------------------------
+    # Reads and writes superharness's own bindings file (config dir, never the
+    # project). A write is limited to models of the harness's default provider
+    # (engine.model_bindings_view.validate_choice) and keeps a backup.
+
+    @staticmethod
+    def _model_bindings_sources():
+        from superharness.engine.model_bindings import load_bindings
+        from superharness.engine.model_bindings_view import catalog_path
+        from superharness.engine.model_catalog_sync import load_catalog
+        from superharness.engine.model_router import _runtime_model_bindings_path
+
+        bindings_path = _runtime_model_bindings_path()
+        catalog_file = catalog_path(bindings_path.parent)
+        catalog = load_catalog(catalog_file) if catalog_file.exists() else None
+        return load_bindings(bindings_path), catalog
+
+    def _model_bindings_get(self) -> tuple[dict, int]:
+        from superharness.engine.model_bindings_view import bindings_view
+
+        bindings, catalog = self._model_bindings_sources()
+        return bindings_view(bindings, catalog), 200
+
+    def _model_bindings_post(self, payload: dict) -> tuple[dict, int]:
+        from superharness.commands.models import write_bindings_atomically
+        from superharness.engine.model_bindings_view import (
+            bindings_view,
+            set_binding,
+            validate_choice,
+        )
+
+        bindings, catalog = self._model_bindings_sources()
+        if bindings.status != "ok":
+            return {"error": f"bindings file {bindings.status}: {bindings.reason}"}, 409
+        harness, tier, model = payload.get("harness"), payload.get("tier"), payload.get("model")
+        refusal = validate_choice(bindings, catalog, harness, tier, model)
+        if refusal:
+            return {"error": refusal}, 400
+        try:
+            text = set_binding(bindings.path.read_text(encoding="utf-8"), harness, tier, model)
+            backup = write_bindings_atomically(bindings.path, text)
+        except (OSError, ImportError) as exc:
+            logger.warning("dashboard-ui: cannot write model bindings: %s", exc)
+            return {"error": f"cannot write {bindings.path}: {exc}"}, 500
+        fresh, catalog = self._model_bindings_sources()
+        view = bindings_view(fresh, catalog)
+        view["saved"] = {"harness": harness, "tier": tier, "model": model,
+                         "backup": str(backup) if backup else None}
+        return view, 200
+
     def do_GET(self) -> None:  # noqa: N802
         Handler.last_ping = time.time()
 
@@ -3441,6 +3491,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(
                 {"status": "ok", "idle_seconds": int(time.time() - Handler.last_ping)}
             )
+            return
+
+        if p == "/api/model-bindings":
+            self._json(*self._model_bindings_get())
             return
 
         if p.startswith("/.superharness/handoffs/") and p.endswith(".md"):
@@ -4200,6 +4254,27 @@ class Handler(BaseHTTPRequestHandler):
 
             data, status = self._action(action, payload=payload)
             self._json(data, status)
+            return
+
+        if p == "/api/model-bindings":
+            auth_error = self._verify_mutation_auth()
+            if auth_error is not None:
+                data, status = auth_error
+                self._json(data, status)
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length > 4096:
+                    self._json({"error": "request body too large"}, 413)
+                    return
+                body = self.rfile.read(length) if length > 0 else b"{}"
+                payload = json.loads(body.decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("body must be a JSON object")
+            except (ValueError, UnicodeDecodeError):
+                self._json({"error": "invalid request body"}, 400)
+                return
+            self._json(*self._model_bindings_post(payload))
             return
 
         if p == "/api/owners":
