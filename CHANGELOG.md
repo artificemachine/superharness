@@ -1105,3 +1105,4 @@ chore: submitted gemini-cli round 1 position for gap analysis discussion
 - 2026-12-03: test(models): restore collection of `test_model_catalog_sync.py` (misplaced `parametrize` decorator) and accept preserved comment alignment in the model bindings view test.
 - 2026-12-03: docs: add the model catalog snapshot, its schema and reference, and the supply-chain Scorecard plan.
 - 2026-12-03: perf(ci): split the Windows unit tests over three runners, enforce the coverage floor on their combined data, and expect the new job names in merge-group evidence reuse.
+- 2026-12-03 (1.87.0rc1): chore(release): prepare a release candidate with model catalog synchronization, cross-provider fallback, dashboard bindings, and Windows CI sharding; no publication.
