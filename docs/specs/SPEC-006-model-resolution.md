@@ -32,7 +32,7 @@ chooses a model the bindings did not name.
 - [REQ-613] `shux models update --catalog` proposes, for a binding, only the newest catalog model of the same provider and family released after it, never a model of another provider or family, and writes nothing.
 - [REQ-614] `shux models update --catalog --apply` writes a candidate only when the provider's docs page names it (or the provider has none to check) and harness discovery lists it, keeping a byte-identical backup.
 - [REQ-615] A catalog failure makes `update --catalog` exit 1, and every catalog or docs failure is appended to the state directory's `model-catalog-failures.jsonl`.
-- [REQ-616] `shux models sync --from-catalog PATH` proposes, for each model already bound for a harness's `default_provider` and opt-in `fallback_providers`, the owner catalog's cheapest active model with an API id of the same provider and tier, never adds a tier or a provider, writes only with `--apply` (timestamped backup, comments kept), and exits 1 when a bound model is retired with no active replacement.
+- [REQ-616] `shux models sync --from-catalog PATH` proposes, for each model already bound for a harness's `default_provider` and opt-in `fallback_providers`, the owner catalog's cheapest active model with an API id of the same provider and tier, maps `final-review` to the catalog's frontier tier like `escalate-2`, reports a bound model filed under another catalog tier as kept rather than unknown, never adds a tier or a provider, writes only with `--apply` (timestamped backup, comments kept), and exits 1 when a bound model is retired with no active replacement.
 - [REQ-607] Bindings are read only from superharness's own config directory, never from another tool's configuration such as `$XDG_CONFIG_HOME/modrouter/`.
 - [REQ-606] A discovery cache entry is used only when it names the currently bound model, so an edited binding takes effect on the next resolution.
 
@@ -82,4 +82,5 @@ chooses a model the bindings did not name.
 - REQ-616 -> tests/unit/test_model_catalog_sync.py::test_retired_without_replacement_is_flagged
 - REQ-616 -> tests/unit/test_model_catalog_sync.py::test_cli_dry_run_writes_nothing
 - REQ-616 -> tests/unit/test_model_catalog_sync.py::test_cli_apply_updates_and_keeps_comments
+- REQ-616 -> tests/unit/test_model_catalog_sync.py::test_final_review_uses_frontier_and_other_tier_is_kept
 - INV-601 -> tests/unit/test_dynamic_resolution.py::test_chatgpt_fallback_uses_manifest_compatible_model

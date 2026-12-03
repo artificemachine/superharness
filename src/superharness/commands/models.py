@@ -570,6 +570,7 @@ def sync_cmd(catalog_path: str, do_apply: bool, as_json: bool) -> None:
             continue
         target = row["proposed"] or {
             "retired": "RETIRED in the catalog, no active replacement; edit by hand",
+            "other-tier": f"in the catalog as {row['catalog_tier']}, kept",
             "unknown": "not in the catalog, left as is",
         }[row["action"]]
         click.echo(f"  {row['harness']:<14} {row['provider']:<12} {row['tier']:<12} {row['current']} -> {target}")

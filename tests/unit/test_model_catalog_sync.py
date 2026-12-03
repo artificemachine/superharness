@@ -101,7 +101,30 @@ def test_proposals_follow_provider_and_tier(setup: tuple[Path, Path]) -> None:
     assert (qwen["action"], qwen["proposed"]) == ("update", "qwen3.7-plus")  # alias + cheapest
     sonnet = rows[("claude-code", "anthropic", "default")]
     assert sonnet["proposed"] == "claude-sonnet-5-5"  # the id-less row is never chosen
-    assert rows[("claude-code", "anthropic", "final-review")]["action"] == "unknown"
+    assert rows[("claude-code", "anthropic", "final-review")]["action"] == "unknown"  # no frontier row
+
+
+def test_final_review_uses_frontier_and_other_tier_is_kept(tmp_path: Path) -> None:
+    """final-review maps to frontier; a model filed under another tier is kept, not called unknown."""
+    catalog = dict(_CATALOG, models=_CATALOG["models"] + [
+        _model("Anthropic", "Claude Fable 5.2", "frontier", "claude-fable-5-2", 8.0, 40.0),
+        _model("Z.ai", "GLM 5.3", "flagship", "glm-5.3", 1.4, 4.4),
+    ])
+    text = _BINDINGS + """  pi:
+    default_provider: zai-coding-plan
+    bindings:
+      zai-coding-plan:
+        escalate-2:
+          id: glm-5.3
+"""
+    rows = _by_key(propose_sync(
+        load_bindings(_write(tmp_path, "b.yaml", text)),
+        load_catalog(_write(tmp_path, "c.json", json.dumps(catalog))),
+    ))
+
+    assert rows[("claude-code", "anthropic", "final-review")]["proposed"] == "claude-fable-5-2"
+    glm = rows[("pi", "zai-coding-plan", "escalate-2")]
+    assert (glm["action"], glm["catalog_tier"]) == ("other-tier", "flagship")
 
 
 def test_unlisted_provider_is_never_used(tmp_path: Path, setup: tuple[Path, Path]) -> None:
@@ -129,6 +152,14 @@ def test_retired_without_replacement_is_flagged(tmp_path: Path) -> None:
     [("{not json", "invalid"), (json.dumps({"schema_version": 2, "models": []}), "invalid"),
      (json.dumps({"schema_version": 1, "models": [{"provider": "x"}]}), "invalid")],
 )
+def test_operator_provider_names_normalize() -> None:
+    from superharness.engine.model_catalog_sync import normalize_provider
+
+    assert normalize_provider("alibaba-token-plan") == normalize_provider("Alibaba") == "alibaba"
+    assert normalize_provider("moonshotai") == normalize_provider("Moonshot (Kimi)") == "moonshot"
+    assert normalize_provider("zai-coding-plan") == normalize_provider("Z.ai") == "zai"
+
+
 def test_bad_catalog_is_reported_not_raised(tmp_path: Path, text: str, status: str) -> None:
     assert load_catalog(_write(tmp_path, "c.json", text)).status == status
     assert load_catalog(tmp_path / "absent.json").status == "missing"
