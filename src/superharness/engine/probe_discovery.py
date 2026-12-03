@@ -19,12 +19,12 @@ import os
 import signal
 import subprocess
 import time
-from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from tempfile import TemporaryFile
 
 from superharness.engine.model_discovery import DiscoveredModel
+from superharness.engine.process import signal_process_group
 
 # Per-agent probe command templates. `{model}` is replaced with the
 # candidate id. The prompt is deliberately a one-token reply so probe
@@ -92,8 +92,7 @@ def _run_probe_command(cmd: list[str], timeout: float) -> subprocess.CompletedPr
     try:
         stdout, stderr = process.communicate(timeout=timeout)
     except BaseException:
-        with suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
+        signal_process_group(process.pid, signal.SIGKILL)
         try:
             process.wait(timeout=_PROBE_WAIT_TIMEOUT_SECONDS)
         finally:

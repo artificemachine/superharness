@@ -1107,3 +1107,4 @@ chore: submitted gemini-cli round 1 position for gap analysis discussion
 - 2026-12-03: perf(ci): split the Windows unit tests over three runners, enforce the coverage floor on their combined data, and expect the new job names in merge-group evidence reuse.
 - 2026-12-03 (1.87.0rc1): chore(release): prepare a release candidate with model catalog synchronization, cross-provider fallback, dashboard bindings, and Windows CI sharding; no publication.
 - 2026-12-03 (1.87.0rc2): fix(doctor, models): report a missing project state database without creating it; bound model discovery, keep confirmed results, and report inconclusive probes as unknown. Timeout cleanup targets the probe process group on POSIX and the process tree on Windows.
+- 2026-12-03: fix(doctor, models): skip SQLite heartbeat lookup before project initialization, preserving fallback heartbeat reads, and use the shared process-group signalling helper for probe cleanup.
