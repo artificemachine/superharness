@@ -301,7 +301,7 @@ def main(argv: list[str] | None = None) -> None:
         db_path = _model_discovery_cache_path(project_dir)
         working = 0
         total = 0
-        if db_path:
+        if db_path and os.path.isfile(db_path):
             import sqlite3
 
             try:
@@ -559,8 +559,9 @@ def main(argv: list[str] | None = None) -> None:
             warns += 1
         else:
             print(
-                "INFO state-db: state.sqlite3 not found — run 'shux init' to initialise"
+                "FAIL state-db: state.sqlite3 not found — run 'shux init' to initialise"
             )
+            failures += 1
         print("INFO parity: skipped (no state.sqlite3)")
 
     # Fleet check: user-specific local GPU inference endpoints

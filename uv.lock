@@ -1698,7 +1698,7 @@ wheels = [
 
 [[package]]
 name = "superharness"
-version = "1.87.0rc1"
+version = "1.87.0rc2"
 source = { editable = "." }
 dependencies = [
     { name = "click" },

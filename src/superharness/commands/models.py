@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,8 @@ MANIFEST_PROVIDER = "adapter-manifest"
 EXIT_OK = 0
 EXIT_ATTENTION = 1
 EXIT_MISSING = 2
+_DISCOVERY_BUDGET_SECONDS = 60.0
+_DISCOVERY_OVERHEAD_SECONDS = 1.0
 
 
 def _bindings_file() -> BindingsFile:
@@ -72,6 +75,13 @@ def _binding_rows(bindings: BindingsFile) -> list[dict[str, str]]:
     return rows
 
 
+class ProbeAnswer(list[str]):
+    def __init__(self) -> None:
+        super().__init__()
+        self.verdicts: dict[str, str] = {}
+        self.errors: dict[str, str] = {}
+
+
 def classify_bindings(
     rows: list[dict[str, str]], discovered_by_harness: dict[str, list[str] | Exception]
 ) -> list[dict[str, str]]:
@@ -87,6 +97,13 @@ def classify_bindings(
         if isinstance(answer, Exception):
             out["availability"] = "unknown"
             out["error"] = f"{type(answer).__name__}: {answer}"
+        elif isinstance(answer, ProbeAnswer):
+            verdict = answer.verdicts.get(row["model"], "unknown")
+            out["availability"] = {
+                "discovered": "available", "rejected": "unavailable"
+            }.get(verdict, "unknown")
+            if row["model"] in answer.errors:
+                out["error"] = answer.errors[row["model"]]
         elif not answer:
             out["availability"] = "unknown"
         else:
@@ -128,20 +145,48 @@ def _discover(by_harness: dict[str, list[str]]) -> dict[str, list[str] | Excepti
     unavailable without having been tried.
     """
     from superharness.engine import model_router
-    from superharness.engine.probe_discovery import PROBE_COMMANDS
+    from superharness.engine.probe_discovery import (
+        PROBE_CLEANUP_TIMEOUT_SECONDS,
+        PROBE_COMMANDS,
+    )
 
     results: dict[str, list[str] | Exception] = {}
+    deadline = time.monotonic() + _DISCOVERY_BUDGET_SECONDS - _DISCOVERY_OVERHEAD_SECONDS
     for harness, models in by_harness.items():
         try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 5.0:
+                results[harness] = []
+                continue
             auth_mode = model_router.detect_auth_mode_for_agent(harness)
             if harness in PROBE_COMMANDS:
-                found = [
-                    d for model in models
-                    for d in model_router._discover_for_agent(harness, auth_mode, [model])
-                ]
+                answer = ProbeAnswer()
+                for model in models:
+                    remaining = deadline - time.monotonic() - PROBE_CLEANUP_TIMEOUT_SECONDS
+                    if remaining <= 0:
+                        break
+                    try:
+                        found = model_router._discover_for_agent(
+                            harness, auth_mode, [model], budget_seconds=remaining
+                        )
+                    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                        answer.errors[model] = f"{type(exc).__name__}: {exc}"
+                        break
+                    answer.extend(d.id for d in found)
+                    verdicts = getattr(found, "verdicts", None)
+                    if verdicts is not None:
+                        answer.verdicts.update(verdicts)
+                    elif found:
+                        answer.verdicts[model] = (
+                            "discovered" if any(d.id == model for d in found) else "rejected"
+                        )
+                results[harness] = answer
             else:
+                if deadline - time.monotonic() < 10.0:
+                    results[harness] = []
+                    continue
                 found = model_router._discover_for_agent(harness, auth_mode, models)
-            results[harness] = [d.id for d in found]
+                results[harness] = [d.id for d in found]
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             # One harness's failing probe must not hide the others' results.
             results[harness] = exc
@@ -363,9 +408,10 @@ def _update_report(bindings: BindingsFile) -> dict[str, Any]:
     classified = classify_bindings(rows, discovered)
     proposals, refresh = propose_updates(classified, chains, discovered)
     errors = {
-        harness: f"{type(answer).__name__}: {answer}"
+        harness: (f"{type(answer).__name__}: {answer}" if isinstance(answer, Exception)
+                  else "; ".join(answer.errors.values()))
         for harness, answer in discovered.items()
-        if isinstance(answer, Exception)
+        if isinstance(answer, Exception) or (isinstance(answer, ProbeAnswer) and answer.errors)
     }
     return {
         "path": str(bindings.path),
@@ -463,6 +509,8 @@ def _catalog_report(bindings: BindingsFile) -> tuple[dict[str, Any], int]:
     for harness, answer in discovered.items():
         if isinstance(answer, Exception):
             report["errors"][harness] = f"{type(answer).__name__}: {answer}"
+        elif isinstance(answer, ProbeAnswer) and answer.errors:
+            report["errors"][harness] = "; ".join(answer.errors.values())
     pending.update(p["provider"] for p in report["proposals"] if not p["apply"])
     # A provider is re-verified only when every binding is the newest of its family once applied.
     report["verified_after_apply"] = sorted({row["provider"] for row in rows} - pending)

@@ -959,6 +959,8 @@ def _discover_for_agent(
     agent: str,
     auth_mode: str = "unknown",
     chain: list[str] | None = None,
+    *,
+    budget_seconds: float | None = None,
 ) -> list["DiscoveredModel"]:
     """Run the harness's discovery for one agent. Never raises.
 
@@ -972,6 +974,8 @@ def _discover_for_agent(
             from superharness.engine.probe_discovery import PROBE_COMMANDS, ProbeDiscovery
 
             if agent in PROBE_COMMANDS:
+                if budget_seconds is not None:
+                    return ProbeDiscovery(agent, chain, auth_mode, budget_seconds=budget_seconds).run()
                 return ProbeDiscovery(agent, chain, auth_mode).run()
         from superharness.harnesses import get_harness
 
