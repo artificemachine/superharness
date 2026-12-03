@@ -115,7 +115,7 @@ def _availability(output: str) -> dict[tuple[str, str], str]:
 
 
 def test_check_probe_marks_dead_binding(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Discovery that answers without the bound model marks it unavailable; one probe per harness."""
+    """Discovery that answers without the bound model marks it unavailable; each model probed alone."""
     (config_dir / "model-bindings.yaml").write_text(_bindings(date.today()))
     calls = _probe(monkeypatch, lambda agent: _discovered("model-default", "other-model"))
 
@@ -127,8 +127,10 @@ def test_check_probe_marks_dead_binding(config_dir: Path, monkeypatch: pytest.Mo
         ("codex-cli", "default"): "available",
         ("codex-cli", "escalate-1"): "unavailable",
     }
-    assert [agent for agent, _ in calls] == ["codex-cli"]
-    assert set(calls[0][1] or []) == {"model-bulk", "model-default", "model-max"}
+    # codex-cli is probe-based: a probe stops at the first working model, so
+    # every bound model gets its own one-model chain.
+    assert calls == [("codex-cli", ["model-bulk"]), ("codex-cli", ["model-default"]),
+                     ("codex-cli", ["model-max"])]
 
 
 def test_check_probe_unknown_when_discovery_empty(
@@ -317,7 +319,7 @@ def test_update_proposes_manifest_replacement_for_dead_binding(
         }
     ]
     assert payload["verified_refresh"] == []
-    asked = set(calls[0][1] or [])
+    asked = {model for _, chain in calls for model in (chain or [])}
     assert {"dead-model", *chain} <= asked
 
 
@@ -713,3 +715,43 @@ def test_check_stale_names_catalog_refresh(config_dir: Path) -> None:
     assert text.exit_code == 1
     assert "shux models update --catalog" in text.output
     assert json.loads(as_json.output)["next_command"] == "shux models update --catalog"
+
+
+def test_check_probe_tries_every_bound_model(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A probe that stops at the first working model must not hide later bound models."""
+    (config_dir / "model-bindings.yaml").write_text(_bindings(date.today()))
+    # Like ProbeDiscovery: returns only the first working model of the chain it is given.
+    _probe_chain(monkeypatch, working={"model-bulk", "model-max"})
+
+    result = CliRunner().invoke(models_main, ["check", "--probe", "--json"])
+
+    assert _availability(result.output) == {
+        ("codex-cli", "bulk"): "available",
+        ("codex-cli", "default"): "unavailable",
+        ("codex-cli", "escalate-1"): "available",
+    }
+
+
+def test_check_probe_matches_provider_prefixed_ids(
+    config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Native discovery lists ``provider/model``; the bare bound id still counts as available."""
+    (config_dir / "model-bindings.yaml").write_text(_TWO_HARNESSES)
+    _probe(monkeypatch, lambda agent: _discovered("test-provider/pi-default", "other/codex-default"))
+
+    result = CliRunner().invoke(models_main, ["check", "--probe", "--json"])
+
+    rows = _availability(result.output)
+    assert rows[("pi", "default")] == "available"
+    assert rows[("codex-cli", "default")] == "unavailable"  # another provider's prefix does not count
+
+
+def _probe_chain(monkeypatch: pytest.MonkeyPatch, working: set[str]) -> None:
+    from superharness.engine import model_router
+
+    def _fake(agent, auth_mode="unknown", chain=None):
+        first = next((m for m in chain or [] if m in working), None)
+        return _discovered(first) if first else []
+
+    monkeypatch.setattr(model_router, "_discover_for_agent", _fake)
+    monkeypatch.setattr(model_router, "detect_auth_mode_for_agent", lambda a: "unknown")

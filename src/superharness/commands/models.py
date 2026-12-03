@@ -90,7 +90,9 @@ def classify_bindings(
         elif not answer:
             out["availability"] = "unknown"
         else:
-            out["availability"] = "available" if row["model"] in answer else "unavailable"
+            # Native discovery (opencode, pi) lists ``provider/model`` ids.
+            listed = {row["model"], f"{row.get('provider', '')}/{row['model']}"} & set(answer)
+            out["availability"] = "available" if listed else "unavailable"
         classified.append(out)
     return classified
 
@@ -118,14 +120,27 @@ def _discover_bound_models(rows: list[dict[str, str]]) -> dict[str, list[str] | 
 
 
 def _discover(by_harness: dict[str, list[str]]) -> dict[str, list[str] | Exception]:
-    """Run discovery once per harness for the given candidate models."""
+    """Run discovery once per harness for the given candidate models.
+
+    Probe-based harnesses (claude-code, codex-cli, gemini-cli) stop at the
+    first working model of a chain, so each candidate is probed on its own;
+    otherwise every model after the first working one would read as
+    unavailable without having been tried.
+    """
     from superharness.engine import model_router
+    from superharness.engine.probe_discovery import PROBE_COMMANDS
 
     results: dict[str, list[str] | Exception] = {}
     for harness, models in by_harness.items():
         try:
             auth_mode = model_router.detect_auth_mode_for_agent(harness)
-            found = model_router._discover_for_agent(harness, auth_mode, models)
+            if harness in PROBE_COMMANDS:
+                found = [
+                    d for model in models
+                    for d in model_router._discover_for_agent(harness, auth_mode, [model])
+                ]
+            else:
+                found = model_router._discover_for_agent(harness, auth_mode, models)
             results[harness] = [d.id for d in found]
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             # One harness's failing probe must not hide the others' results.
@@ -525,6 +540,81 @@ def update_cmd(do_apply: bool, use_catalog: bool, as_json: bool) -> None:
     for harness, error in report["errors"].items():
         click.echo(f"  {harness}: discovery failed: {error}")
     sys.exit(EXIT_OK)
+
+
+@main.command("sync")
+@click.option("--from-catalog", "catalog_path", required=True, metavar="PATH",
+              help="The owner's model catalog (model-catalog.json, schema 1)")
+@click.option("--apply", "do_apply", is_flag=True, default=False,
+              help="Write the proposed updates (a backup is kept); default is a dry run")
+@click.option("--json", "as_json", is_flag=True, default=False, help="Output as JSON")
+def sync_cmd(catalog_path: str, do_apply: bool, as_json: bool) -> None:
+    """Align bound models with the model catalog: same provider and tier, catalog's model."""
+    from superharness.engine.model_catalog_sync import (
+        apply_sync,
+        catalog_date,
+        confirmed_providers,
+        load_catalog,
+        propose_sync,
+        providers_to_verify,
+    )
+
+    bindings = _bindings_file()
+    if bindings.status != "ok":
+        report, code = _check_report(bindings, date.today())
+        if as_json:
+            click.echo(json.dumps(report, indent=2))
+        else:
+            _print_report(report)
+        sys.exit(code)
+    catalog = load_catalog(Path(catalog_path))
+    if catalog.status != "ok":
+        click.echo(f"Model catalog {catalog.path}: {catalog.reason}")
+        sys.exit(EXIT_ATTENTION if catalog.status == "invalid" else EXIT_MISSING)
+
+    rows = propose_sync(bindings, catalog)
+    verified = catalog_date(catalog)
+    verify = providers_to_verify(bindings, confirmed_providers(rows), verified) if verified else []
+    updates = [row for row in rows if row["action"] == "update"]
+    retired = [row for row in rows if row["action"] == "retired"]
+    if as_json and not do_apply:
+        click.echo(json.dumps({
+            "path": str(bindings.path),
+            "catalog": str(catalog.path),
+            "catalog_verified": catalog.verified,
+            "rows": rows,
+            "would_verify": verify,
+        }, indent=2))
+        sys.exit(EXIT_ATTENTION if retired else EXIT_OK)
+
+    mode = "applying" if do_apply else "dry run, nothing written"
+    click.echo(f"Model bindings: {bindings.path} ({mode})")
+    click.echo(f"Catalog: {catalog.path} (verified {catalog.verified or 'unknown'})")
+    for row in rows:
+        if row["action"] == "keep":
+            continue
+        target = row["proposed"] or {
+            "retired": "RETIRED in the catalog, no active replacement; edit by hand",
+            "other-tier": f"in the catalog as {row['catalog_tier']}, kept",
+            "unknown": "not in the catalog, left as is",
+        }[row["action"]]
+        click.echo(f"  {row['harness']:<14} {row['provider']:<12} {row['tier']:<12} {row['current']} -> {target}")
+    if not updates and not retired:
+        click.echo("Every bound model already matches the catalog.")
+    if verified is not None and verify:
+        verb = "Marking" if do_apply else "Would mark"
+        click.echo(f"{verb} verified {verified.isoformat()}: {', '.join(verify)}")
+    if do_apply and (updates or verify):
+        try:
+            text = apply_sync(bindings.path.read_text(encoding="utf-8"), updates, verify, verified)
+            backup = write_bindings_atomically(bindings.path, text)
+        except OSError as exc:
+            click.echo(f"Could not write {bindings.path}: {exc}")
+            sys.exit(EXIT_ATTENTION)
+        if backup is not None:
+            click.echo(f"Backup: {backup}")
+        click.echo(f"Applied {len(updates)} update(s); verified {len(verify)} provider(s).")
+    sys.exit(EXIT_ATTENTION if retired else EXIT_OK)
 
 
 def _import_text(source: Path) -> str:

@@ -2,7 +2,7 @@
 
 Status: draft
 Last reviewed: 2026-12-03
-Affected paths: src/superharness/engine/model_router.py, src/superharness/engine/model_fallback.py, src/superharness/engine/model_bindings.py, src/superharness/commands/models.py, src/superharness/engine/model_catalog.py, src/superharness/engine/model_catalog_journal.py, docs/reference/adapter-models.md
+Affected paths: src/superharness/engine/model_router.py, src/superharness/engine/model_fallback.py, src/superharness/engine/model_bindings.py, src/superharness/commands/models.py, src/superharness/engine/model_catalog.py, src/superharness/engine/model_catalog_journal.py, src/superharness/engine/model_catalog_sync.py, docs/reference/adapter-models.md
 
 Model resolution turns a harness and a tier into a concrete model id.
 `resolve_model_for_tier` in `engine/model_router.py` is the production path;
@@ -12,7 +12,8 @@ model-map API.
 Work names a tier, and superharness's own bindings manifest,
 `model-bindings.yaml` in its config directory (`SUPERHARNESS_CONFIG_DIR`, else
 `$XDG_CONFIG_HOME/superharness`), is the single place a tier becomes a model
-id, inside one provider's ladder. superharness reads no other tool's
+id, inside the binding ladder (the default provider, then any opt-in
+`fallback_providers`). superharness reads no other tool's
 configuration. Discovery confirms that the bound model is available; it never
 chooses a model the bindings did not name.
 
@@ -22,7 +23,7 @@ chooses a model the bindings did not name.
 - [REQ-602] When runtime bindings are missing and discovery finds no model, resolution falls back to the adapter manifest's auth-compatible chain.
 - [REQ-603] Direct resolution prefers the runtime binding over the retired static model map.
 - [REQ-604] When a tier is bound, tier resolution returns the bound model even if discovery reports other models, and asks discovery about the bound model first, then the rest of the same provider's ladder.
-- [REQ-605] When discovery reports the bound model unavailable, resolution falls back to the next available model of the same provider's ladder (higher tiers first), never to another provider or an unnamed model, and records a `model-binding-unavailable` failure. When no ladder model is confirmed, the binding stands and the failure is still recorded.
+- [REQ-605] When discovery reports the bound model unavailable, resolution falls back to the next available model of the binding ladder (higher tiers first), never to an unnamed model, and records a `model-binding-unavailable` failure. The ladder stays in the harness's default provider unless the harness opts in with `fallback_providers`; then it continues into each listed provider in order, the same tier first. When no ladder model is confirmed, the binding stands and the failure is still recorded.
 - [REQ-608] `shux models check` reports the bindings file and exits 0 when fresh, 1 when a bound provider is stale (older than `review_after_days`, default 5) or the file is invalid, and 2 when it is missing.
 - [REQ-609] `shux models check --probe` reports each binding as available, unavailable or unknown, probing once per harness; one harness's failing probe never hides the others.
 - [REQ-610] `shux models init` and `shux models update --apply` never overwrite without a byte-identical backup, refuse invalid input without writing, and leave the original intact when a write fails.
@@ -31,6 +32,7 @@ chooses a model the bindings did not name.
 - [REQ-613] `shux models update --catalog` proposes, for a binding, only the newest catalog model of the same provider and family released after it, never a model of another provider or family, and writes nothing.
 - [REQ-614] `shux models update --catalog --apply` writes a candidate only when the provider's docs page names it (or the provider has none to check) and harness discovery lists it, keeping a byte-identical backup.
 - [REQ-615] A catalog failure makes `update --catalog` exit 1, and every catalog or docs failure is appended to the state directory's `model-catalog-failures.jsonl`.
+- [REQ-616] `shux models sync --from-catalog PATH` proposes, for each model already bound for a harness's `default_provider` and opt-in `fallback_providers`, the owner catalog's cheapest active model with an API id of the same provider and tier, maps `final-review` to the catalog's frontier tier like `escalate-2`, reports a bound model filed under another catalog tier as kept rather than unknown, never adds a tier or a provider, sets `providers.<name>.verified` to the catalog's `verified` date (never moving it backward) for each provider whose every bound model the catalog accounts for, writes only with `--apply` (timestamped backup, comments kept), and exits 1 when a bound model is retired with no active replacement.
 - [REQ-607] Bindings are read only from superharness's own config directory, never from another tool's configuration such as `$XDG_CONFIG_HOME/modrouter/`.
 - [REQ-606] A discovery cache entry is used only when it names the currently bound model, so an edited binding takes effect on the next resolution.
 
@@ -73,4 +75,15 @@ chooses a model the bindings did not name.
 - REQ-614 -> tests/unit/test_models_cmd.py::test_update_catalog_apply_keeps_backup_and_sets_verified
 - REQ-615 -> tests/unit/test_models_cmd.py::test_update_catalog_failure_is_reported_and_journaled
 - REQ-615 -> tests/unit/test_model_catalog_journal.py::test_record_appends_one_json_line
+- REQ-605 -> tests/unit/test_model_bindings.py::test_ladder_continues_into_opt_in_fallback_providers
+- REQ-605 -> tests/unit/test_model_bindings.py::test_ladder_without_fallback_providers_stays_in_default_provider
+- REQ-616 -> tests/unit/test_model_catalog_sync.py::test_proposals_follow_provider_and_tier
+- REQ-616 -> tests/unit/test_model_catalog_sync.py::test_unlisted_provider_is_never_used
+- REQ-616 -> tests/unit/test_model_catalog_sync.py::test_retired_without_replacement_is_flagged
+- REQ-616 -> tests/unit/test_model_catalog_sync.py::test_cli_dry_run_writes_nothing
+- REQ-616 -> tests/unit/test_model_catalog_sync.py::test_cli_apply_updates_and_keeps_comments
+- REQ-616 -> tests/unit/test_model_catalog_sync.py::test_final_review_uses_frontier_and_other_tier_is_kept
+- REQ-616 -> tests/unit/test_model_catalog_sync.py::test_confirmed_providers_need_every_model_accounted_for
+- REQ-616 -> tests/unit/test_model_catalog_sync.py::test_verified_date_only_moves_forward
+- REQ-616 -> tests/unit/test_model_catalog_sync.py::test_cli_apply_marks_confirmed_providers_verified
 - INV-601 -> tests/unit/test_dynamic_resolution.py::test_chatgpt_fallback_uses_manifest_compatible_model
