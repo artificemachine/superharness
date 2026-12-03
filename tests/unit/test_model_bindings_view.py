@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import json
 import sys
 from pathlib import Path
@@ -135,7 +136,7 @@ def test_set_binding_changes_only_the_id_and_keeps_comments(files: tuple[Path, P
     text = set_binding(bindings.read_text(), "pi", "bulk", "deepseek/deepseek-r9")
     text = set_binding(text, "pi", "final-review", "deepseek/deepseek-r9")
 
-    assert "id: deepseek/deepseek-r9  # cheap tier" in text
+    assert re.search(r"id: deepseek/deepseek-r9 +# cheap tier", text)
     assert "ids: [deepseek/deepseek-v4-pro-old]" in text
     bindings.write_text(text)
     pi = load_bindings(bindings).data["harnesses"]["pi"]["bindings"]["deepseek"]

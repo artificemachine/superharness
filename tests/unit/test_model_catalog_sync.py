@@ -153,11 +153,6 @@ def test_retired_without_replacement_is_flagged(tmp_path: Path) -> None:
     assert _by_key(rows)[("opencode", "deepseek", "bulk")]["action"] == "retired"
 
 
-@pytest.mark.parametrize(
-    ("text", "status"),
-    [("{not json", "invalid"), (json.dumps({"schema_version": 2, "models": []}), "invalid"),
-     (json.dumps({"schema_version": 1, "models": [{"provider": "x"}]}), "invalid")],
-)
 def test_operator_provider_names_normalize() -> None:
     from superharness.engine.model_catalog_sync import normalize_provider
 
@@ -166,6 +161,11 @@ def test_operator_provider_names_normalize() -> None:
     assert normalize_provider("zai-coding-plan") == normalize_provider("Z.ai") == "zai"
 
 
+@pytest.mark.parametrize(
+    ("text", "status"),
+    [("{not json", "invalid"), (json.dumps({"schema_version": 2, "models": []}), "invalid"),
+     (json.dumps({"schema_version": 1, "models": [{"provider": "x"}]}), "invalid")],
+)
 def test_bad_catalog_is_reported_not_raised(tmp_path: Path, text: str, status: str) -> None:
     assert load_catalog(_write(tmp_path, "c.json", text)).status == status
     assert load_catalog(tmp_path / "absent.json").status == "missing"
