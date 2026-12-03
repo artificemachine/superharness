@@ -1092,3 +1092,5 @@ chore: submitted gemini-cli round 1 position for gap analysis discussion
 - 2026-11-26: chore(hooks): drop the session hooks' pkill lines for token-diet-mcp and tilth, both removed from the stack.
 
 - 2026-11-26 (1.86.7): chore(release): prepare patch release without the stale pkill lines for token-diet-mcp and tilth in the session hooks.
+
+- 2026-12-03: docs(models): cost-aware model routing plan, Écluse (Bifrost fork) hardening and security-verification plans, model catalog snapshot (docs/reference/model-catalog.json + schema, REFERENCE-model-catalog.md), session handoff.
