@@ -12,13 +12,11 @@ from __future__ import annotations
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
-from superharness.engine.probe_discovery import ProbeDiscovery, PROBE_COMMANDS
-
+from superharness.engine.probe_discovery import PROBE_COMMANDS, ProbeDiscovery
 
 # ---------------------------------------------------------------------------
 # Smoke
@@ -42,7 +40,7 @@ def test_run_returns_list_without_raising(monkeypatch: pytest.MonkeyPatch) -> No
         stderr = "model 'a' is not supported"
         stdout = ""
 
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _FakeResult())
+    monkeypatch.setattr("superharness.engine.probe_discovery._run_probe_command", lambda *a, **k: _FakeResult())
     result = p.run()
     assert isinstance(result, list)
 
@@ -94,7 +92,7 @@ def test_probe_converges_to_first_accepted(monkeypatch: pytest.MonkeyPatch) -> N
             return _Result(1, "", f"model {model} is not supported")
         return _Result(0, "ok", "")
 
-    monkeypatch.setattr(subprocess, "run", _fake_run)
+    monkeypatch.setattr("superharness.engine.probe_discovery._run_probe_command", _fake_run)
     found = p.run()
     assert [m.id for m in found] == ["model-c"]
     assert all(m.source == "probe" for m in found)
@@ -122,7 +120,7 @@ def test_candidate_transitions_exactly_once(monkeypatch: pytest.MonkeyPatch) -> 
         probed.append(model)
         return _Result(1, "", "not supported")
 
-    monkeypatch.setattr(subprocess, "run", _fake_run)
+    monkeypatch.setattr("superharness.engine.probe_discovery._run_probe_command", _fake_run)
     p.run()
     assert probed == ["m1", "m2"]
 
@@ -176,7 +174,7 @@ def test_all_timeouts_return_empty_within_budget(monkeypatch: pytest.MonkeyPatch
     def _fake_run(cmd, *a, **k):
         raise subprocess.TimeoutExpired(cmd="probe", timeout=5)
 
-    monkeypatch.setattr(subprocess, "run", _fake_run)
+    monkeypatch.setattr("superharness.engine.probe_discovery._run_probe_command", _fake_run)
     start = time.perf_counter()
     result = p.run()
     elapsed = time.perf_counter() - start
@@ -198,12 +196,105 @@ def test_probe_respects_budget(monkeypatch: pytest.MonkeyPatch) -> None:
         time.sleep(0.2)
         return _Result(1, "", "not supported")
 
-    monkeypatch.setattr(subprocess, "run", _fake_run)
+    monkeypatch.setattr("superharness.engine.probe_discovery._run_probe_command", _fake_run)
     start = time.perf_counter()
     p.run()
     elapsed = time.perf_counter() - start
     # 20 candidates × 0.2s = 4s without budget; with budget it must cap ~1.5s.
     assert elapsed <= 1.5 * 1.2
+
+
+def test_probe_timeout_does_not_exceed_remaining_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    p = ProbeDiscovery("codex-cli", ["synthetic"], budget_seconds=1.0)
+    timeouts: list[float] = []
+
+    def fake_probe(model: str, timeout: float) -> tuple[str, str, str]:
+        timeouts.append(timeout)
+        return "unknown", "", ""
+
+    monkeypatch.setattr(p, "_probe", fake_probe)
+    p.run()
+    assert len(timeouts) == 1
+    assert 0 < timeouts[0] <= 1.0
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_windows_timeout_terminates_process_tree(monkeypatch: pytest.MonkeyPatch, success: bool) -> None:
+    from superharness.engine import probe_discovery
+
+    class FakeProcess:
+        pid = 1234
+        stdout = None
+        stderr = None
+        killed = False
+
+        def wait(self, timeout):
+            if timeout == 0.1:
+                raise subprocess.TimeoutExpired("synthetic", timeout)
+            return 1
+
+        def kill(self):
+            self.killed = True
+
+    process = FakeProcess()
+    calls: list[list[str]] = []
+
+    def fake_taskkill(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0 if success else 1, "", "")
+
+    def fake_popen(cmd, *, stdout, stderr, **kwargs):
+        assert stdout != subprocess.PIPE and stderr != subprocess.PIPE
+        return process
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(probe_discovery.os, "name", "nt")
+        scoped.setenv("SYSTEMROOT", r"C:\Windows")
+        scoped.setattr(probe_discovery.subprocess, "Popen", fake_popen)
+        scoped.setattr(probe_discovery.subprocess, "run", fake_taskkill)
+        expected = subprocess.TimeoutExpired if success else RuntimeError
+        with pytest.raises(expected):
+            probe_discovery._run_probe_command(["synthetic"], 0.1)
+    assert calls == [[r"C:\Windows\System32\taskkill.exe", "/PID", "1234", "/T", "/F"]]
+    assert process.killed is not success
+
+
+def test_timeout_stops_probe_descendants(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    marker = tmp_path / "child-finished"
+    child = tmp_path / "child.py"
+    child.write_text(
+        "import pathlib, sys, time\ntime.sleep(1)\npathlib.Path(sys.argv[1]).touch()\n",
+        encoding="utf-8",
+    )
+    parent = tmp_path / "parent.py"
+    parent.write_text(
+        "import subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, sys.argv[1], sys.argv[2]], "
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(
+        PROBE_COMMANDS, "codex-cli", [sys.executable, str(parent), str(child), str(marker)]
+    )
+    ProbeDiscovery("codex-cli", ["synthetic"], budget_seconds=0.2).run()
+    time.sleep(1.5)
+    assert not marker.exists()
+
+
+def test_router_passes_remaining_budget_to_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    from superharness.engine import model_router
+
+    timeouts: list[float] = []
+
+    def fake_probe(self: ProbeDiscovery, model: str, timeout: float) -> tuple[str, str, str]:
+        timeouts.append(timeout)
+        return "unknown", "", ""
+
+    monkeypatch.setattr(ProbeDiscovery, "_probe", fake_probe)
+    model_router._discover_for_agent("codex-cli", "unknown", ["synthetic"], budget_seconds=1.0)
+    assert len(timeouts) == 1
+    assert 0 < timeouts[0] <= 1.0
 
 
 def test_unknown_agent_returns_empty() -> None:
@@ -219,7 +310,7 @@ def test_binary_missing_returns_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     def _fake_run(cmd, *a, **k):
         raise FileNotFoundError("codex not found")
 
-    monkeypatch.setattr(subprocess, "run", _fake_run)
+    monkeypatch.setattr("superharness.engine.probe_discovery._run_probe_command", _fake_run)
     assert p.run() == []
 
 

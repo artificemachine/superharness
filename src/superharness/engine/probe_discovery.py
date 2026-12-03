@@ -7,18 +7,24 @@ for each candidate in the manifest's ``accept`` chain, dispatch a one-token
 call with that model and observe the exit code + stderr.  rc=0 → discovered;
 a "not supported"-class error → rejected; anything else → unknown.
 
-Never raises, never exceeds ``budget_seconds``, and never leaves zombie
-processes (each probe uses subprocess.run with its own timeout).
+Each probe is bounded by the remaining chain budget. On POSIX, timed-out
+probes are terminated with their process group; on Windows, taskkill terminates
+the process tree.
 """
 
 from __future__ import annotations
 
+import ntpath
+import os
+import signal
 import subprocess
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from tempfile import TemporaryFile
 
 from superharness.engine.model_discovery import DiscoveredModel
+from superharness.engine.process import signal_process_group
 
 # Per-agent probe command templates. `{model}` is replaced with the
 # candidate id. The prompt is deliberately a one-token reply so probe
@@ -30,6 +36,9 @@ PROBE_COMMANDS: dict[str, list[str]] = {
 }
 
 _PROBE_TIMEOUT_MIN_SECONDS = 15.0
+_TASKKILL_TIMEOUT_SECONDS = 2.0
+_PROBE_WAIT_TIMEOUT_SECONDS = 1.0
+PROBE_CLEANUP_TIMEOUT_SECONDS = _TASKKILL_TIMEOUT_SECONDS + _PROBE_WAIT_TIMEOUT_SECONDS
 
 # Reject patterns: stderr substrings identifying an auth/model mismatch as
 # opposed to a transient failure.
@@ -40,6 +49,65 @@ _REJECT_PATTERNS = (
     "no such model",
     "does not exist",
 )
+
+
+def _kill_windows_probe_tree(process: subprocess.Popen) -> None:
+    try:
+        system_root = os.environ.get("SYSTEMROOT", "")
+        drive, root = ntpath.splitdrive(system_root)
+        if len(drive) != 2 or not drive.endswith(":") or not root.startswith(("\\", "/")):
+            raise RuntimeError("SystemRoot must be a fully qualified local path")
+        taskkill = ntpath.join(system_root, "System32", "taskkill.exe")
+        result = subprocess.run(
+            [taskkill, "/PID", str(process.pid), "/T", "/F"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=_TASKKILL_TIMEOUT_SECONDS, check=False,
+        )
+        if result.returncode:
+            raise RuntimeError(f"taskkill failed with exit code {result.returncode}")
+    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+        process.kill()
+        raise RuntimeError("could not terminate probe process tree") from exc
+    finally:
+        process.wait(timeout=_PROBE_WAIT_TIMEOUT_SECONDS)
+
+
+def _run_probe_command(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+    if os.name == "nt":
+        # A descendant retaining a pipe handle can block Windows reader threads.
+        with TemporaryFile(mode="w+", errors="replace") as out, TemporaryFile(mode="w+", errors="replace") as err:
+            process = subprocess.Popen(cmd, stdout=out, stderr=err, text=True)
+            try:
+                status = process.wait(timeout=timeout)
+            except BaseException:
+                _kill_windows_probe_tree(process)
+                raise
+            out.seek(0)
+            err.seek(0)
+            return subprocess.CompletedProcess(cmd, status, out.read(), err.read())
+
+    process = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except BaseException:
+        signal_process_group(process.pid, signal.SIGKILL)
+        try:
+            process.wait(timeout=_PROBE_WAIT_TIMEOUT_SECONDS)
+        finally:
+            if process.stdout is not None:
+                process.stdout.close()
+            if process.stderr is not None:
+                process.stderr.close()
+        raise
+    return subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
+
+
+class ProbeResults(list[DiscoveredModel]):
+    def __init__(self) -> None:
+        super().__init__()
+        self.verdicts: dict[str, str] = {}
 
 
 @dataclass
@@ -67,11 +135,11 @@ class ProbeDiscovery:
         Candidates rejected or unknown are skipped. An empty chain returns
         an empty list immediately. Never raises.
         """
+        found = ProbeResults()
         if not self.accept_chain:
-            return []
+            return found
         start = time.monotonic()
-        found: list[DiscoveredModel] = []
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
         for model in self.accept_chain:
             remaining = self.budget_seconds - (time.monotonic() - start)
@@ -79,11 +147,12 @@ class ProbeDiscovery:
                 break
             # Give each candidate at least the boot floor, but never exceed
             # the remaining budget.
-            timeout = max(
-                _PROBE_TIMEOUT_MIN_SECONDS,
-                min(remaining, remaining / len(self.accept_chain)),
+            timeout = min(
+                remaining,
+                max(_PROBE_TIMEOUT_MIN_SECONDS, remaining / len(self.accept_chain)),
             )
-            verdict, stdout, stderr = self._probe(model, timeout)
+            verdict, _, _ = self._probe(model, timeout)
+            found.verdicts[model] = verdict
             if verdict == "discovered":
                 found.append(
                     DiscoveredModel(
@@ -125,13 +194,7 @@ class ProbeDiscovery:
         if self.bin_path:
             cmd = [self.bin_path] + cmd[1:]
         try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-            )
+            result = _run_probe_command(cmd, timeout)
         except subprocess.TimeoutExpired:
             return "unknown", "", ""
         except (FileNotFoundError, OSError):

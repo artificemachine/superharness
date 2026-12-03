@@ -25,7 +25,7 @@ chooses a model the bindings did not name.
 - [REQ-604] When a tier is bound, tier resolution returns the bound model even if discovery reports other models, and asks discovery about the bound model first, then the rest of the same provider's ladder.
 - [REQ-605] When discovery reports the bound model unavailable, resolution falls back to the next available model of the binding ladder (higher tiers first), never to an unnamed model, and records a `model-binding-unavailable` failure. The ladder stays in the harness's default provider unless the harness opts in with `fallback_providers`; then it continues into each listed provider in order, the same tier first. When no ladder model is confirmed, the binding stands and the failure is still recorded.
 - [REQ-608] `shux models check` reports the bindings file and exits 0 when fresh, 1 when a bound provider is stale (older than `review_after_days`, default 5) or the file is invalid, and 2 when it is missing.
-- [REQ-609] `shux models check --probe` reports each binding as available, unavailable or unknown, probing once per harness; one harness's failing probe never hides the others.
+- [REQ-609] `shux models check --probe` reports each binding as available, unavailable or unknown. It requests a single list from a native discovery harness and probes each distinct candidate for probe-based harnesses under a shared 60-second discovery budget. An inconclusive or unstarted candidate is unknown; a failed probe does not erase earlier results.
 - [REQ-610] `shux models init` and `shux models update --apply` never overwrite without a byte-identical backup, refuse invalid input without writing, and leave the original intact when a write fails.
 - [REQ-611] `shux models update` proposes only accept-chain models that discovery confirms, never an invented model, and `--apply` keeps every comment of the file.
 - [REQ-612] `shux doctor` reports a missing, invalid or stale bindings file without changing its warning count or exit code.
@@ -62,6 +62,9 @@ chooses a model the bindings did not name.
 - REQ-608 -> tests/unit/test_model_bindings.py::test_stale_providers_uses_review_after_days
 - REQ-609 -> tests/unit/test_models_cmd.py::test_check_probe_marks_dead_binding
 - REQ-609 -> tests/unit/test_models_cmd.py::test_check_probe_survives_one_harness_failure
+- REQ-609 -> tests/unit/test_models_cmd.py::test_probe_shares_deadline_across_candidates
+- REQ-609 -> tests/unit/test_models_cmd.py::test_check_probe_preserves_inconclusive_candidate
+- REQ-609 -> tests/unit/test_models_cmd.py::test_probe_failure_preserves_previously_confirmed_results
 - REQ-610 -> tests/unit/test_models_cmd.py::test_init_force_keeps_backup
 - REQ-610 -> tests/unit/test_models_cmd.py::test_init_from_rejects_invalid_schema_and_writes_nothing
 - REQ-610 -> tests/unit/test_models_cmd.py::test_update_apply_failed_replace_leaves_original

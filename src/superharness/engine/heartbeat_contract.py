@@ -165,13 +165,16 @@ def read_heartbeat_db(
     try:
         from superharness.engine.db import get_connection, init_db
         from superharness.engine import watcher_heartbeat_dao
+        from superharness.utils.paths import is_project_initialized
 
-        conn = get_connection(project_dir)
-        try:
-            init_db(conn)
-            row = watcher_heartbeat_dao.get(conn, agent_id)
-        finally:
-            conn.close()
+        row = None
+        if is_project_initialized(project_dir):
+            conn = get_connection(project_dir)
+            try:
+                init_db(conn)
+                row = watcher_heartbeat_dao.get(conn, agent_id)
+            finally:
+                conn.close()
         if row is not None:
             budget: Optional[AgentBudget] = None
             if (

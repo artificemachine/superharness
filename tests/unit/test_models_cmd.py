@@ -100,7 +100,7 @@ def _probe(monkeypatch: pytest.MonkeyPatch, answer) -> list[tuple[str, list[str]
 
     calls: list[tuple[str, list[str] | None]] = []
 
-    def _fake(agent, auth_mode="unknown", chain=None):
+    def _fake(agent, auth_mode="unknown", chain=None, *, budget_seconds=None):
         calls.append((agent, chain))
         return answer(agent)
 
@@ -131,6 +131,79 @@ def test_check_probe_marks_dead_binding(config_dir: Path, monkeypatch: pytest.Mo
     # every bound model gets its own one-model chain.
     assert calls == [("codex-cli", ["model-bulk"]), ("codex-cli", ["model-default"]),
                      ("codex-cli", ["model-max"])]
+
+
+def test_probe_shares_deadline_across_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
+    from superharness.commands import models
+    from superharness.engine import model_router
+    from superharness.engine.probe_discovery import ProbeResults
+
+    clock = [0.0]
+    budgets: list[float] = []
+
+    def fake(agent, auth_mode, chain, *, budget_seconds=None):
+        assert budget_seconds is not None
+        budgets.append(budget_seconds)
+        clock[0] += 35.0
+        return ProbeResults()
+
+    monkeypatch.setattr(models.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(model_router, "detect_auth_mode_for_agent", lambda agent: "unknown")
+    monkeypatch.setattr(model_router, "_discover_for_agent", fake)
+    result = models._discover({"codex-cli": ["a", "b", "c"]})
+    # Leave three seconds for process cleanup and one for CLI overhead.
+    assert budgets == [56.0, 21.0]
+    answer = result["codex-cli"]
+    assert isinstance(answer, models.ProbeAnswer)
+    assert answer.verdicts == {}
+
+
+def test_check_probe_stops_synthetic_process_at_deadline(
+    config_dir: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import sys
+    import time
+
+    from superharness.commands import models
+    from superharness.engine import model_router
+    from superharness.engine.probe_discovery import PROBE_COMMANDS
+
+    (config_dir / "model-bindings.yaml").write_text(_bindings(date.today()))
+    stub = tmp_path / "probe.py"
+    stub.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+    monkeypatch.setitem(PROBE_COMMANDS, "codex-cli", [sys.executable, str(stub), "{model}"])
+    monkeypatch.setattr(model_router, "detect_auth_mode_for_agent", lambda agent: "unknown")
+    monkeypatch.setattr(models, "_DISCOVERY_BUDGET_SECONDS", 10.0)
+    start = time.monotonic()
+    result = CliRunner().invoke(models_main, ["check", "--probe", "--json"])
+    elapsed = time.monotonic() - start
+    assert result.exit_code == 0, result.output
+    assert set(_availability(result.output).values()) == {"unknown"}
+    assert 5.0 <= elapsed < 9.0
+
+
+def test_check_probe_preserves_inconclusive_candidate(
+    config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from superharness.engine import model_router
+    from superharness.engine.probe_discovery import ProbeDiscovery
+
+    (config_dir / "model-bindings.yaml").write_text(_bindings(date.today()))
+    monkeypatch.setattr(model_router, "detect_auth_mode_for_agent", lambda agent: "unknown")
+    monkeypatch.setattr(
+        ProbeDiscovery,
+        "_probe",
+        lambda self, model, timeout: (
+            "discovered" if model == "model-default" else "unknown", "", ""
+        ),
+    )
+    result = CliRunner().invoke(models_main, ["check", "--probe", "--json"])
+    assert result.exit_code == 0, result.output
+    assert _availability(result.output) == {
+        ("codex-cli", "bulk"): "unknown",
+        ("codex-cli", "default"): "available",
+        ("codex-cli", "escalate-1"): "unknown",
+    }
 
 
 def test_check_probe_unknown_when_discovery_empty(
@@ -748,10 +821,100 @@ def test_check_probe_matches_provider_prefixed_ids(
 
 def _probe_chain(monkeypatch: pytest.MonkeyPatch, working: set[str]) -> None:
     from superharness.engine import model_router
+    from superharness.engine.probe_discovery import ProbeResults
 
-    def _fake(agent, auth_mode="unknown", chain=None):
-        first = next((m for m in chain or [] if m in working), None)
-        return _discovered(first) if first else []
+    def _fake(agent, auth_mode="unknown", chain=None, *, budget_seconds=None):
+        result = ProbeResults()
+        for model in chain or []:
+            if model in working:
+                result.verdicts[model] = "discovered"
+                result.extend(_discovered(model))
+                break
+            result.verdicts[model] = "rejected"
+        return result
 
     monkeypatch.setattr(model_router, "_discover_for_agent", _fake)
     monkeypatch.setattr(model_router, "detect_auth_mode_for_agent", lambda a: "unknown")
+
+
+def test_check_probe_cli_with_synthetic_executable(config_dir: Path, tmp_path: Path) -> None:
+    import os
+    import subprocess
+    import sys
+    import time
+
+    if sys.platform == "win32":
+        pytest.skip("synthetic shell executable requires POSIX")
+    (config_dir / "model-bindings.yaml").write_text(_bindings(date.today()))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "codex"
+    stub.write_text(
+        "#!/bin/sh\nif [ \"$1\" = login ]; then exit 0; fi\nsleep 30\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    env = {
+        "HOME": str(tmp_path),
+        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "SUPERHARNESS_CONFIG_DIR": str(config_dir),
+        "PATH": str(bin_dir) + os.pathsep + "/usr/bin:/bin",
+        "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"),
+    }
+    start = time.monotonic()
+    result = subprocess.run(
+        [sys.executable, "-c", "from superharness.commands import models; models._DISCOVERY_BUDGET_SECONDS=10; models.main()", "check", "--probe", "--json"],
+        env=env, capture_output=True, text=True, timeout=15, check=False,
+    )
+    elapsed = time.monotonic() - start
+    assert result.returncode == 0, result.stderr
+    assert set(_availability(result.stdout).values()) == {"unknown"}
+    assert 5.0 <= elapsed < 10.0
+
+
+def test_probe_failure_preserves_previously_confirmed_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    from superharness.commands import models
+    from superharness.engine import model_router
+    from superharness.engine.probe_discovery import ProbeResults
+
+    def fake(agent, auth_mode, chain, *, budget_seconds=None):
+        if chain == ["a"]:
+            result = ProbeResults()
+            result.verdicts["a"] = "discovered"
+            result.extend(_discovered("a"))
+            return result
+        raise RuntimeError("synthetic cleanup failure")
+
+    monkeypatch.setattr(model_router, "detect_auth_mode_for_agent", lambda agent: "unknown")
+    monkeypatch.setattr(model_router, "_discover_for_agent", fake)
+    found = models._discover({"codex-cli": ["a", "b"]})
+    rows = [
+        {"harness": "codex-cli", "model": "a"},
+        {"harness": "codex-cli", "model": "b"},
+    ]
+    classified = models.classify_bindings(rows, found)
+    assert classified[0]["availability"] == "available"
+    assert classified[1]["availability"] == "unknown"
+    assert "synthetic cleanup failure" in classified[1]["error"]
+
+
+def test_native_discovery_skips_when_remaining_time_is_insufficient(monkeypatch: pytest.MonkeyPatch) -> None:
+    from superharness.commands import models
+    from superharness.engine import model_router
+
+    clock = [0.0]
+    calls: list[str] = []
+
+    def fake(agent, auth_mode, chain):
+        calls.append(agent)
+        clock[0] += 52.0
+        return _discovered("provider/a")
+
+    monkeypatch.setattr(models.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(model_router, "detect_auth_mode_for_agent", lambda agent: "unknown")
+    monkeypatch.setattr(model_router, "_discover_for_agent", fake)
+    found = models._discover({"pi": ["a"], "opencode": ["b"]})
+    assert calls == ["pi"]
+    assert found["pi"] == ["provider/a"]
+    assert found["opencode"] == []

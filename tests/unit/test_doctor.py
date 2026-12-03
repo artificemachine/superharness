@@ -151,6 +151,30 @@ def test_doctor_passes_healthy_project(repo_root, tmp_path) -> None:
     assert "PASS dir:handoffs" in result.stdout
 
 
+def test_doctor_reports_missing_ledger_and_handoffs_with_sqlite(tmp_path) -> None:
+    project = _write_project(tmp_path)
+    (project / ".superharness" / "ledger.md").unlink()
+    (project / ".superharness" / "handoffs").rmdir()
+    result = _run_python(["--project", str(project)])
+    assert "PASS state-db:" in result.stdout
+    assert "FAIL file:ledger.md missing" in result.stdout
+    assert "FAIL dir:handoffs missing" in result.stdout
+    assert result.returncode == 1
+
+
+def test_doctor_fails_when_sqlite_state_is_missing(tmp_path) -> None:
+    project = tmp_path / "proj"
+    harness = project / ".superharness"
+    (harness / "handoffs").mkdir(parents=True)
+    (harness / "ledger.md").write_text("# Ledger\n")
+    result = _run_python(["--project", str(project)])
+    assert "FAIL state-db:" in result.stdout
+    assert result.returncode == 1
+    from superharness.utils.paths import resolve_active_state_db_path
+
+    assert not Path(resolve_active_state_db_path(str(project))).exists()
+
+
 def test_doctor_models_line_reports_discovery_state(tmp_path) -> None:
     """Iteration 6: doctor prints a models: health line (PASS or WARN)."""
     project = _write_project(tmp_path)

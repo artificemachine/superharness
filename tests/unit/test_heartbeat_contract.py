@@ -323,6 +323,18 @@ def test_stale_recovery_consistent_across_runtimes() -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_read_heartbeat_does_not_create_missing_state_db(tmp_path: Path) -> None:
+    from superharness.utils.paths import resolve_active_state_db_path
+
+    hc = _import_contract()
+    project = tmp_path / "proj"
+    (project / ".superharness").mkdir(parents=True)
+    database = Path(resolve_active_state_db_path(str(project)))
+    assert not database.exists()
+    assert hc.read_heartbeat_db(str(project)) is None
+    assert not database.exists()
+
+
 def test_inbox_watch_writes_structured_heartbeat(tmp_path: Path) -> None:
     """After _run_scripts, legacy timestamp file exists and SQLite has watcher heartbeat row."""
     import sys
