@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,12 @@ from click.testing import CliRunner
 
 from superharness.commands.models import main as models_main
 from superharness.engine.model_bindings import load_bindings
-from superharness.engine.model_catalog_sync import load_catalog, propose_sync
+from superharness.engine.model_catalog_sync import (
+    confirmed_providers,
+    load_catalog,
+    propose_sync,
+    providers_to_verify,
+)
 
 _BINDINGS = """schema: 2
 providers:
@@ -192,3 +198,38 @@ def test_cli_apply_updates_and_keeps_comments(
     assert "id: deepseek/deepseek-flash" in text
     assert "id: claude-sonnet-5-5  # operator comment kept" in text
     assert list(bindings_path.parent.glob("model-bindings.yaml.bak-*"))
+
+
+def test_confirmed_providers_need_every_model_accounted_for(setup: tuple[Path, Path]) -> None:
+    """One unknown model leaves its provider unconfirmed; keep/update/other-tier confirm."""
+    bindings_path, catalog_path = setup
+    rows = propose_sync(load_bindings(bindings_path), load_catalog(catalog_path))
+
+    # anthropic's final-review has no frontier row in the fixture: unknown.
+    assert confirmed_providers(rows) == ["deepseek", "qwen"]
+
+
+def test_verified_date_only_moves_forward(tmp_path: Path) -> None:
+    text = _BINDINGS.replace("  qwen:\n    catalog_provider: Alibaba\n    verified: 2026-12-03",
+                             "  qwen:\n    catalog_provider: Alibaba\n    verified: 2026-12-10")
+    bindings = load_bindings(_write(tmp_path, "b.yaml", text))
+
+    assert providers_to_verify(bindings, ["deepseek", "qwen"], date(2026, 12, 5)) == ["deepseek"]
+
+
+def test_cli_apply_marks_confirmed_providers_verified(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    pytest.importorskip("ruamel.yaml")
+    bindings_path = _write(tmp_path, "model-bindings.yaml", _BINDINGS.replace("2026-12-03", "2026-11-01"))
+    catalog_path = _write(tmp_path, "model-catalog.json", json.dumps(dict(_CATALOG, verified="2026-12-04")))
+    monkeypatch.setenv("SUPERHARNESS_CONFIG_DIR", str(tmp_path))
+
+    result = CliRunner().invoke(models_main, ["sync", "--from-catalog", str(catalog_path), "--apply"])
+
+    assert result.exit_code == 0, result.output
+    assert "Marking verified 2026-12-04: deepseek, qwen" in result.output
+    providers = load_bindings(bindings_path).data["providers"]
+    assert str(providers["deepseek"]["verified"]) == "2026-12-04"
+    assert str(providers["qwen"]["verified"]) == "2026-12-04"
+    assert str(providers["anthropic"]["verified"]) == "2026-11-01"  # final-review unknown

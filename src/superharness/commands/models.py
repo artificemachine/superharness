@@ -535,7 +535,14 @@ def update_cmd(do_apply: bool, use_catalog: bool, as_json: bool) -> None:
 @click.option("--json", "as_json", is_flag=True, default=False, help="Output as JSON")
 def sync_cmd(catalog_path: str, do_apply: bool, as_json: bool) -> None:
     """Align bound models with the model catalog: same provider and tier, catalog's model."""
-    from superharness.engine.model_catalog_sync import apply_sync, load_catalog, propose_sync
+    from superharness.engine.model_catalog_sync import (
+        apply_sync,
+        catalog_date,
+        confirmed_providers,
+        load_catalog,
+        propose_sync,
+        providers_to_verify,
+    )
 
     bindings = _bindings_file()
     if bindings.status != "ok":
@@ -551,6 +558,8 @@ def sync_cmd(catalog_path: str, do_apply: bool, as_json: bool) -> None:
         sys.exit(EXIT_ATTENTION if catalog.status == "invalid" else EXIT_MISSING)
 
     rows = propose_sync(bindings, catalog)
+    verified = catalog_date(catalog)
+    verify = providers_to_verify(bindings, confirmed_providers(rows), verified) if verified else []
     updates = [row for row in rows if row["action"] == "update"]
     retired = [row for row in rows if row["action"] == "retired"]
     if as_json and not do_apply:
@@ -559,6 +568,7 @@ def sync_cmd(catalog_path: str, do_apply: bool, as_json: bool) -> None:
             "catalog": str(catalog.path),
             "catalog_verified": catalog.verified,
             "rows": rows,
+            "would_verify": verify,
         }, indent=2))
         sys.exit(EXIT_ATTENTION if retired else EXIT_OK)
 
@@ -576,16 +586,19 @@ def sync_cmd(catalog_path: str, do_apply: bool, as_json: bool) -> None:
         click.echo(f"  {row['harness']:<14} {row['provider']:<12} {row['tier']:<12} {row['current']} -> {target}")
     if not updates and not retired:
         click.echo("Every bound model already matches the catalog.")
-    if do_apply and updates:
+    if verified is not None and verify:
+        verb = "Marking" if do_apply else "Would mark"
+        click.echo(f"{verb} verified {verified.isoformat()}: {', '.join(verify)}")
+    if do_apply and (updates or verify):
         try:
-            text = apply_sync(bindings.path.read_text(encoding="utf-8"), updates)
+            text = apply_sync(bindings.path.read_text(encoding="utf-8"), updates, verify, verified)
             backup = write_bindings_atomically(bindings.path, text)
         except OSError as exc:
             click.echo(f"Could not write {bindings.path}: {exc}")
             sys.exit(EXIT_ATTENTION)
         if backup is not None:
             click.echo(f"Backup: {backup}")
-        click.echo(f"Applied {len(updates)} update(s).")
+        click.echo(f"Applied {len(updates)} update(s); verified {len(verify)} provider(s).")
     sys.exit(EXIT_ATTENTION if retired else EXIT_OK)
 
 
