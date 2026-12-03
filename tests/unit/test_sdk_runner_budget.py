@@ -181,7 +181,7 @@ class TestCostCalculation:
         assert abs(result["cost_usd"] - expected) < 1e-9
 
     def test_cost_usd_uses_model_pricing_haiku(self, tmp_path):
-        """Haiku pricing: $0.25/M input, $1.25/M output."""
+        """Haiku pricing: $1/M input, $5/M output."""
         from superharness.engine.sdk_runner import SDKRunner, MODEL_PRICING
 
         assert "claude-haiku-4-5-20251001" in MODEL_PRICING
