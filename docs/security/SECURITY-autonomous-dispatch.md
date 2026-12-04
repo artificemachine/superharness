@@ -47,7 +47,7 @@ The lifecycle reconciler only handles **stale-state cleanup**:
 | `waiting_input` | 8h | fail |
 | `paused` | 30m | fail (unless `reason` set) |
 | `stopped` | 7d | archive |
-| `deadline` exceeded | — | fail |
+| `deadline` exceeded | — | fail (a verified `report_ready` task is exempt) |
 
 Every rule's `on_timeout` is one of `fail | archive | revert`. **There is no `approve` action.** The reconciler is the janitor (clean up stale items, re-route stuck reviews), not the manager (drive forward progress).
 
@@ -167,7 +167,7 @@ Superharness is a **task router and lifecycle manager**, not a sandbox. The secu
 
 ✅ Plan-approval gate for normal (non-`round-*`) tasks
 ✅ Stale-state cleanup (failed tasks don't block the queue indefinitely)
-✅ Deadline enforcement (runaway tasks get auto-failed)
+✅ Deadline enforcement (runaway tasks get auto-failed; a verified `report_ready` task is exempt and waits for its owner)
 ✅ Operator confirmation flags for unattended CLI bypass modes (see `SECURITY.md`)
 ✅ Per-agent adapter isolation (each agent uses its native policy mechanism)
 
