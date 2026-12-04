@@ -68,7 +68,7 @@ Gives you `/shux` (raw CLI passthrough), `/shux-contract`, `/shux-status`, `/shu
 **Why use superharness?** 
 *   **Prevent Overlaps**: Different agents (Claude, Codex, Gemini, OpenCode, Pi, Hermes) won't edit the same files at the same time.
 *   **Persistent State**: If an agent crashes or hits a limit, the next one knows exactly where to pick up.
-*   **Auto-Mode**: Lifecycle rules auto-archive stale tasks, auto-fail deadlines, auto-close consensus discussions, and auto-clean orphans.
+*   **Auto-Mode**: Lifecycle rules auto-archive stale tasks, auto-fail deadlines (a verified `report_ready` task is exempt and waits for its owner to close it), auto-close consensus discussions, and auto-clean orphans.
 *   **Full Visibility**: `shux status` gives a complete health dashboard in one command.
 
 ### 1. Install

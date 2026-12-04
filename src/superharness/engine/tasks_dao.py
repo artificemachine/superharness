@@ -256,6 +256,11 @@ def get_all(
 _CONTRACT_LOCKED_FIELDS = frozenset({"acceptance_criteria", "tdd"})
 
 
+# Entering one of these means the work is open again, so an earlier
+# verification no longer describes the task.
+REWORK_STATUSES = frozenset({"in_progress", "plan_proposed"})
+
+
 def update(
     conn: sqlite3.Connection,
     id: str,
@@ -270,6 +275,10 @@ def update(
             f"Invalid status {changes['status']!r} for task '{id}'. "
             f"Valid statuses: {', '.join(sorted(VALID_STATUSES))}"
         )
+    if changes.get("status") in REWORK_STATUSES:
+        row = conn.execute("SELECT status FROM tasks WHERE id = ?", (id,)).fetchone()
+        if row and row["status"] != changes["status"]:
+            changes = {**changes, "verified": False, "verified_at": None, "verified_by": None}
     locked_fields = _CONTRACT_LOCKED_FIELDS & changes.keys()
     if locked_fields:
         row = conn.execute(

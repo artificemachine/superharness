@@ -77,6 +77,8 @@ def update_status(
     project_path: str = "",
 ) -> dict:
     """Update task status and optionally fire lifecycle hooks."""
+    from superharness.engine.tasks_dao import REWORK_STATUSES
+
     # Validate transition against the legal status graph before writing
     try:
         current = get_task(conn, task_id)
@@ -122,6 +124,11 @@ def update_status(
             UPDATE tasks SET status=?, updated_at=?, version=version+1 WHERE id=?
         """,
             (status, now, task_id),
+        )
+    if current and status in REWORK_STATUSES and current.get("status") != status:
+        conn.execute(
+            "UPDATE tasks SET verified=0, verified_at=NULL, verified_by=NULL WHERE id=?",
+            (task_id,),
         )
     conn.commit()
 
