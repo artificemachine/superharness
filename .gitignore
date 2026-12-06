@@ -78,6 +78,7 @@ json
 *.p12
 *.pfx
 # Session working docs — handoffs, audits, plans, reports
+/HANDOFF.md
 docs/HANDOFF-*.md
 docs/audits/AUDIT-*.md
 docs/plans/PLAN-*.md
