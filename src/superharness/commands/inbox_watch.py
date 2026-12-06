@@ -29,12 +29,8 @@ def _profile_autonomy(profile: dict) -> str:
     return normalize_autonomy(profile.get("autonomy", "ai_driven"))
 
 
-def _auto_close_settings(project_dir: str) -> tuple[bool, bool]:
-    """Return (auto-close enabled, auto_close set explicitly) for *project_dir*.
-
-    auto_close is a strict boolean (see auto_close_enabled). A profile
-    that cannot be read or is malformed turns auto-close off.
-    """
+def _load_auto_close_profile(project_dir: str) -> dict | None:
+    """Return the profile only if it enables auto-close."""
     from superharness.engine.profile import auto_close_enabled, load_profile_document
 
     profile_file = os.path.join(project_dir, ".superharness", "profile.yaml")
@@ -44,9 +40,10 @@ def _auto_close_settings(project_dir: str) -> tuple[bool, bool]:
             profile = load_profile_document(profile_file)
         except Exception as e:
             logger.warning("inbox_watch unexpected error: %s", e, exc_info=True)
-            return False, False
-    explicit = isinstance(profile, dict) and "auto_close" in profile
-    return auto_close_enabled(profile), explicit
+            return None
+    if not isinstance(profile, dict) or not auto_close_enabled(profile):
+        return None
+    return profile
 
 
 def _load_tasks(project_dir: str) -> list[dict]:
@@ -1121,10 +1118,10 @@ def _auto_close_review_passed(project_dir: str) -> None:
     Scans inbox for items with status==done and outcome containing "LGTM" or "REJECTED".
     """
     import re as _re
+    import yaml as _yaml
     from superharness.commands.close import close_task
 
-    # Same opt-in rule as _auto_close_report_ready
-    if not _auto_close_settings(project_dir)[0]:
+    if _load_auto_close_profile(project_dir) is None:
         return
 
     tasks = _load_tasks(project_dir)
@@ -1280,9 +1277,10 @@ def _auto_close_report_ready(project_dir: str) -> None:
     Only runs when auto_close: true in profile.yaml (defaults to autonomy=ai_driven).
     Calls close_task(skip_verify=True) with actor='watcher'.
     """
-    auto_close, auto_close_explicit = _auto_close_settings(project_dir)
-    if not auto_close:
+    profile = _load_auto_close_profile(project_dir)
+    if profile is None:
         return
+    auto_close_explicit = "auto_close" in profile
 
     # Read tasks from SQLite via state_reader (post-migration).
     tasks: list[dict] = _load_tasks(project_dir)
