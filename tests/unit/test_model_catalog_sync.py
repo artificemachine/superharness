@@ -233,3 +233,25 @@ def test_cli_apply_marks_confirmed_providers_verified(
     assert str(providers["deepseek"]["verified"]) == "2026-12-04"
     assert str(providers["qwen"]["verified"]) == "2026-12-04"
     assert str(providers["anthropic"]["verified"]) == "2026-11-01"  # final-review unknown
+
+
+def test_pinned_binding_is_never_proposed_and_confirms_only_when_in_catalog(tmp_path: Path) -> None:
+    """``pinned: true`` keeps the operator's model; it confirms the provider only if the catalog lists it."""
+    text = _BINDINGS.replace(
+        "        bulk:\n          id: deepseek/deepseek-chat\n",
+        "        bulk:\n          id: deepseek/deepseek-v4-pro\n          pinned: true\n",
+    )
+    rows = _by_key(propose_sync(
+        load_bindings(_write(tmp_path, "b.yaml", text)),
+        load_catalog(_write(tmp_path, "c.json", json.dumps(_CATALOG))),
+    ))
+    bulk = rows[("opencode", "deepseek", "bulk")]
+    assert (bulk["action"], bulk["proposed"], bulk["catalog_tier"]) == ("pinned", None, "flagship")
+    assert "deepseek" in confirmed_providers(list(rows.values()))
+
+    unknown = text.replace("id: deepseek/deepseek-v4-pro\n          pinned: true", "id: deepseek/not-in-catalog\n          pinned: true")
+    rows = propose_sync(
+        load_bindings(_write(tmp_path, "b2.yaml", unknown)),
+        load_catalog(_write(tmp_path, "c.json", json.dumps(_CATALOG))),
+    )
+    assert "deepseek" not in confirmed_providers(rows)

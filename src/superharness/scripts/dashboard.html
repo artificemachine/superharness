@@ -2894,7 +2894,9 @@ function renderModelBindings(d) {
       const options = (current ? '' : '<option value="" selected>(unbound)</option>') +
         opts.map(o => '<option value="' + escapeHtml(o.id) + '"' + (o.id === current ? ' selected' : '') + '>' +
           escapeHtml(_modelOptionLabel(o)) + '</option>').join('');
-      return '<td style="padding:2px 6px"><select data-harness="' + escapeHtml(h.harness) + '" data-tier="' +
+      const pin = (h.pinned || []).includes(tier)
+        ? '<span title="pinned: shux models sync keeps this choice" style="margin-right:3px">📌</span>' : '';
+      return '<td style="padding:2px 6px;white-space:nowrap">' + pin + '<select data-harness="' + escapeHtml(h.harness) + '" data-tier="' +
         escapeHtml(tier) + '" data-current="' + escapeHtml(current || '') +
         '" onchange="saveModelBinding(this)" style="max-width:220px;font-size:11px">' + options + '</select></td>';
     }).join('');

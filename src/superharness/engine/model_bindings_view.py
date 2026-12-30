@@ -120,16 +120,20 @@ def bindings_view(bindings: BindingsFile, catalog: Catalog | None) -> dict[str, 
             continue
         fallback = entry.get("fallback_providers")
         tiers = {}
+        pinned: list[str] = []
         for tier in TIERS:
             binding = ladder.get(tier)
             model = binding.get("id") if isinstance(binding, dict) else None
             tiers[tier] = model.strip() if isinstance(model, str) and model.strip() else None
+            if isinstance(binding, dict) and binding.get("pinned") is True:
+                pinned.append(tier)
         view["harnesses"].append({
             "harness": harness,
             "provider": provider,
             "fallback_providers": [f for f in fallback if isinstance(f, str)]
             if isinstance(fallback, list) else [],
             "tiers": tiers,
+            "pinned": pinned,
             "options": harness_options(bindings, harness, catalog),
         })
     return view
@@ -152,11 +156,13 @@ def validate_choice(
     return None
 
 
-def set_binding(text: str, harness: str, tier: str, model: str) -> str:
+def set_binding(text: str, harness: str, tier: str, model: str, pin: bool = True) -> str:
     """Return ``text`` with ``harness``'s default-provider ``tier`` bound to ``model``.
 
-    Comments and layout are kept (ruamel round trip). Only ``id`` changes;
-    other keys of the tier entry stay as they are.
+    Comments and layout are kept (ruamel round trip). Only ``id`` (and, with
+    ``pin``, ``pinned: true``) change; other keys of the tier entry stay as
+    they are. A model chosen by hand is pinned by default, so
+    ``shux models sync`` does not undo the operator's choice.
     """
     import io
 
@@ -167,10 +173,11 @@ def set_binding(text: str, harness: str, tier: str, model: str) -> str:
     document = round_trip.load(text)
     entry = document["harnesses"][harness]
     ladder = entry["bindings"][entry["default_provider"]]
-    if isinstance(ladder.get(tier), dict):
-        ladder[tier]["id"] = model
-    else:
-        ladder[tier] = {"id": model}
+    if not isinstance(ladder.get(tier), dict):
+        ladder[tier] = {}
+    ladder[tier]["id"] = model
+    if pin:
+        ladder[tier]["pinned"] = True
     out = io.StringIO()
     round_trip.dump(document, out)
     return out.getvalue()

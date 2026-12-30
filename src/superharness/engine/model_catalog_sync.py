@@ -186,7 +186,9 @@ def propose_sync(bindings: BindingsFile, catalog: Catalog) -> list[dict[str, Any
     (the bound model is retired in the catalog and no active replacement
     exists), ``other-tier`` (the bound model is an active catalog model filed
     under another tier, so the operator's choice is kept; ``catalog_tier``
-    names it) or ``unknown`` (the model is not in the catalog).
+    names it), ``pinned`` (the binding carries ``pinned: true``: the operator
+    fixed it, nothing is proposed) or ``unknown`` (the model is not in the
+    catalog).
     """
     rows: list[dict[str, Any]] = []
     harnesses = bindings.data.get("harnesses")
@@ -216,6 +218,20 @@ def propose_sync(bindings: BindingsFile, catalog: Catalog) -> list[dict[str, Any
                     "price": None,
                     "catalog_tier": None,
                 }
+                if binding.get("pinned") is True:
+                    # The operator fixed this model by hand: never propose
+                    # another one. It still confirms the provider when the
+                    # catalog lists it as active (``catalog_tier`` set).
+                    row["action"] = "pinned"
+                    pinned_entry = next(
+                        (e for e in catalog.entries
+                         if e.provider == catalog_provider and e.api_id == _bare_id(current)
+                         and e.status == "active"),
+                        None,
+                    )
+                    row["catalog_tier"] = pinned_entry.tier if pinned_entry else None
+                    rows.append(row)
+                    continue
                 catalog_tier = BINDING_TO_CATALOG_TIER.get(str(tier))
                 chosen = _choose(catalog, catalog_provider, catalog_tier) if catalog_tier else None
                 retired = any(
@@ -266,7 +282,9 @@ def confirmed_providers(rows: list[dict[str, Any]]) -> list[str]:
     """
     by_provider: dict[str, bool] = {}
     for row in rows:
-        ok = row.get("action") in _CONFIRMING_ACTIONS
+        ok = row.get("action") in _CONFIRMING_ACTIONS or (
+            row.get("action") == "pinned" and bool(row.get("catalog_tier"))
+        )
         by_provider[row["provider"]] = by_provider.get(row["provider"], True) and ok
     return sorted(name for name, ok in by_provider.items() if ok)
 

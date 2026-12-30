@@ -139,7 +139,17 @@ def test_set_binding_changes_only_the_id_and_keeps_comments(files: tuple[Path, P
     assert "ids: [deepseek/deepseek-v4-pro-old]" in text
     bindings.write_text(text)
     pi = load_bindings(bindings).data["harnesses"]["pi"]["bindings"]["deepseek"]
-    assert pi["final-review"] == {"id": "deepseek/deepseek-r9"}
+    assert pi["final-review"] == {"id": "deepseek/deepseek-r9", "pinned": True}
+    assert pi["bulk"]["pinned"] is True  # a hand-picked model is pinned
+    view = bindings_view(load_bindings(bindings), None)
+    assert {h["harness"]: h for h in view["harnesses"]}["pi"]["pinned"] == ["bulk", "final-review"]
+
+
+def test_set_binding_without_pin(files: tuple[Path, Path]) -> None:
+    pytest.importorskip("ruamel.yaml")
+    bindings, _ = files
+    text = set_binding(bindings.read_text(), "pi", "escalate-1", "deepseek/deepseek-r9", pin=False)
+    assert "pinned" not in text
 
 
 _DASH = Path(__file__).resolve().parents[2] / "src" / "superharness" / "scripts" / "dashboard-ui.py"
